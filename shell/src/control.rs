@@ -1,6 +1,6 @@
 //! `yurt-shell volume up` and similar commands, started by the keyboard's keys. The slow work
 //! happens here, then the running shell is told the new value, so its motion never waits.
-use std::{fs, os::unix::net::UnixDatagram, process::Command};
+use std::{os::unix::net::UnixDatagram, process::Command};
 
 pub fn socket_path() -> String {
     format!("{}/yurt-shell.sock", std::env::var("XDG_RUNTIME_DIR").unwrap_or("/tmp".into()))
@@ -21,20 +21,24 @@ pub fn parse_volume(s: &str) -> Option<(u32, bool)> {
     Some(((v * 100.0).round().clamp(0.0, 100.0) as u32, s.contains("[MUTED]")))
 }
 
-fn volume(what: &str) -> Result<(), String> {
+fn volume(what: &str, value: Option<u32>) -> Result<(), String> {
     let run = |a: &[&str]| Command::new("wpctl").args(a).stderr(std::process::Stdio::null()).output().map_err(|e| format!("wpctl: {e}"));
     match what {
         "up" | "down" => {
             run(&["set-mute", SINK, "0"])?;
             run(&["set-volume", "-l", "1.0", SINK, if what == "up" { "5%+" } else { "5%-" }])?;
         }
+        "set" => {
+            run(&["set-volume", SINK, &format!("{}%", value.ok_or("volume set 0-100")?.min(100))])?;
+            run(&["set-mute", SINK, if value == Some(0) { "1" } else { "0" }])?;
+        }
         "mute" => drop(run(&["set-mute", SINK, "toggle"])?),
         "read" => {}
-        _ => return Err("volume up, down, mute or read".into()),
+        _ => return Err("volume up, down, mute, read or set".into()),
     }
     let out = run(&["get-volume", SINK])?;
     let (n, muted) = parse_volume(&String::from_utf8_lossy(&out.stdout)).ok_or("no sound output")?;
-    tell(&format!("volume {n} {} {}", muted as u8, (what != "read") as u8));
+    tell(&format!("volume {n} {} {}", muted as u8, !matches!(what, "read" | "set") as u8));
     Ok(())
 }
 
@@ -49,34 +53,48 @@ pub fn next_light(now: u32, max: u32, up: bool) -> (u32, u32) {
     ((raw as f32 * 100.0 / max as f32).round() as u32, raw)
 }
 
-fn light(what: &str) -> Result<(), String> {
-    let up = match what {
-        "up" => true,
-        "down" => false,
-        _ => return Err("light up or down".into()),
+/// The system asks for administrator rights when polkit is not installed.
+fn power(what: &str) -> Result<(), String> {
+    let run = |c: &str, a: &[&str]| Command::new(c).args(a).status().is_ok_and(|s| s.success());
+    (run("systemctl", &[what]) || run("sudo", &["-n", "systemctl", what])).then_some(()).ok_or("not allowed".into())
+}
+
+fn light(what: &str, value: Option<u32>) -> Result<(), String> {
+    let (name, now, max) = crate::system::light("/sys").ok_or("no screen brightness control")?;
+    let (percent, raw) = match (what, value) {
+        ("up", _) => next_light(now, max, true),
+        ("down", _) => next_light(now, max, false),
+        ("set", Some(v)) => (v, (v as f32 * max as f32 / 100.0).round().clamp(1.0, max as f32) as u32),
+        _ => return Err("light up, down or set 1-100".into()),
     };
-    let dir = fs::read_dir("/sys/class/backlight").ok().and_then(|mut d| d.next()).and_then(|e| e.ok()).ok_or("no screen brightness control")?;
-    let get = |f: &str| fs::read_to_string(dir.path().join(f)).ok().and_then(|s| s.trim().parse::<u32>().ok()).ok_or("cannot read brightness");
-    let (percent, raw) = next_light(get("brightness")?, get("max_brightness")?, up);
     // the session service may do this without administrator rights
     let ok = Command::new("busctl")
         .args(["call", "org.freedesktop.login1", "/org/freedesktop/login1/session/auto", "org.freedesktop.login1.Session", "SetBrightness", "ssu", "backlight"])
-        .arg(dir.file_name())
-        .arg(raw.to_string())
+        .args([name, raw.to_string()])
         .status()
         .is_ok_and(|s| s.success());
     if !ok {
         return Err("could not change the brightness".into());
     }
-    tell(&format!("light {percent}"));
+    tell(&format!("light {percent} {}", (what != "set") as u8));
     Ok(())
 }
 
 pub fn run(args: &[String]) -> Result<(), String> {
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-        ["volume", w] => volume(w),
-        ["light", w] => light(w),
-        _ => Err("Usage: yurt-shell [volume up|down|mute|read] [light up|down]".into()),
+        ["volume", w] => volume(w, None),
+        ["light", w] => light(w, None),
+        ["volume", w, n] => volume(w, n.parse().ok()),
+        ["light", w, n] => light(w, n.parse().ok()),
+        ["open", w] => {
+            tell(&format!("open {w}"));
+            Ok(())
+        }
+        ["lock"] => crate::lock::run(),
+        ["lock-screen"] => crate::lock::screen(),
+        ["power", "off"] => power("poweroff"),
+        ["power", "restart"] => power("reboot"),
+        _ => Err("Usage: yurt-shell [volume up|down|mute|read|set N] [light up|down|set N] [open menu|control|day] [power off|restart] [lock]".into()),
     }
 }
 

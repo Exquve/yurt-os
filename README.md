@@ -16,7 +16,18 @@ The full plan is in [docs/design.md](docs/design.md).
 
 ## Desktop shell
 
-`shell/` holds the bar and the pill in the middle of it: clock, notifications, volume, brightness, music, memory and battery warnings, open windows. It draws by itself without a UI toolkit, and does nothing while nothing changes. In our tests it used under 6 MB of RAM.
+`shell/` holds the bar and the pill in the middle of it: clock, notifications, volume, brightness, music, memory and battery warnings, open windows. From the bar open:
+
+| Part | Open it with | What it does |
+|---|---|---|
+| Menu | the first button, or the Super key | finds and starts apps, shuts down |
+| Control panel | the right side, or Super+A | Wi-Fi, volume, brightness, night light, silent notifications, battery, power |
+| Day panel | the pill, or Super+N | calendar, music, past notifications |
+| Lock screen | the control panel, or Super+L | asks for your password through PAM |
+
+A closed panel uses no memory. Volume and brightness keys and the shortcuts above run `yurt-shell` commands; `yurt-shell help` lists them. The shell draws by itself without a UI toolkit, and does nothing while nothing changes. In our tests it used under 6 MB of RAM.
+
+Building needs `libxkbcommon-dev` and `pkg-config`.
 
 ```bash
 cd shell && cargo test && cargo run --release   # inside a wlroots based desktop such as labwc
@@ -53,7 +64,7 @@ If the screen stays black, choose the second entry in the boot menu.
 On Debian 13 or Ubuntu 24.04, as root. The shell needs a current Rust compiler from [rustup.rs](https://rustup.rs).
 
 ```bash
-apt install debootstrap gdisk dosfstools mtools python3
+apt install debootstrap gdisk dosfstools mtools python3 libxkbcommon-dev pkg-config
 cd measure
 ./build.sh ../out/yurt-measure.img
 ```
@@ -63,6 +74,7 @@ cd measure
 ### Tests
 
 ```bash
+shell/tests.sh                                        # the desktop shell in a hidden labwc
 measure/tests/measure.sh                              # measurement program, fake /proc
 measure/tests/menu.sh                                 # desktop start and menu
 sudo measure/tests/boot.sh out/yurt-measure.img bios  # boots in QEMU; also: uefi

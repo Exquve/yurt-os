@@ -1,0 +1,3 @@
+# Yurt OS lock screen: the same check as the login
+@include common-auth
+@include common-account

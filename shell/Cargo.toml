@@ -3,13 +3,13 @@ name = "yurt-shell"
 version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
-description = "The bar and pill of Yurt OS"
+description = "The desktop shell of Yurt OS: bar, menu, panels and lock screen"
 
 [dependencies]
 ab_glyph = "0.2.33"
 libc = "0.2"
 rustbus = "0.19.3"
-smithay-client-toolkit = { version = "0.21.1", default-features = false }
+smithay-client-toolkit = { version = "0.21.1", default-features = false, features = ["xkbcommon"] }
 svgtypes = "0.16"
 tiny-skia = "0.12"
 wayland-protocols-wlr = { version = "0.3.12", features = ["client"] }

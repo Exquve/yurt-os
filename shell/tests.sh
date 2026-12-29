@@ -1,6 +1,6 @@
 #!/bin/bash
 # Runs the shell in an invisible labwc session and checks it from outside.
-# Usage: tests.sh [program]. Needs labwc, foot, wlrctl, libnotify-bin and dbus. Pictures: SHOTS=directory (needs grim).
+# Usage: tests.sh [program]. Needs labwc, foot, wlrctl, wtype, libnotify-bin and dbus. Pictures: SHOTS=directory (needs grim).
 [ -n "${INSIDE:-}" ] || { INSIDE=1 exec dbus-run-session "$0" "$(realpath "${1:-$(dirname "$0")/target/release/yurt-shell}")" 2> >(grep -v dbus-daemon >&2); }
 T=$(mktemp -d); H=0; mkdir -m 700 "$T/run"
 export HOME=$T XDG_CONFIG_HOME=$T/.config XDG_RUNTIME_DIR=$T/run WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1
@@ -18,6 +18,12 @@ timeout 5 notify-send -w -t 700 Title "Body <b>bold</b>"; check $? = 0 "a notifi
 notify-send -w -A default=Open Title Body > "$T/action" & N=$!; sleep .8; shot note
 point 640 678; wlrctl pointer click left; timeout 3 tail --pid=$N -f /dev/null; check "$(cat "$T/action")" = default "clicking a notification opens its app"
 head -c 200000 /dev/urandom | base64 -w0 | head -c 100000 | xargs -0 -n1 notify-send X 2>/dev/null; notify-send -t 1 " " ""; sleep .5; kill -0 $P; check $? = 0 "survives a huge and an empty notification"
+key(){ wtype -s 300 "$@"; sleep .5; }
+"$1" open menu; sleep .6; shot menu; key foot -s 300 -k Return; sleep .6; check "$(wlrctl toplevel list | grep -c foot)" = 2 "the menu finds and starts an app"
+"$1" open control; sleep .8; shot control; key -k Escape
+"$1" open day; sleep .8; shot day; key -k Escape; sleep .5
+"$1" lock & K=$!; sleep 1; shot lock; key wrong -s 200 -k Return; sleep 2.5; kill -0 $K; check $? = 0 "a wrong password keeps the screen locked"
+pkill -KILL -P $K; sleep 1; check "$(pgrep -c -P $K)" = 1 "a crashed lock screen comes back"; kill $K; pkill -P $K 2>/dev/null; pkill -f "^$1 lock-screen"; sleep .3
 a=$(ticks); sleep 5; check $(($(ticks) - a)) -le 1 "does nothing while nothing changes"
 check "$(awk '/VmRSS/{print $2}' "/proc/$P/status")" -lt 25600 "under 25 MB"
 cat "$T/shell.log"; exit $H

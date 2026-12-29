@@ -2,8 +2,9 @@
 //! show what is happening. Nothing is drawn while nothing changes.
 use crate::{
     apps, bus::{Bus, Event, Note, Track}, config::{Config, Style}, control, draw::{Canvas, Color, Image, Ink, Rect, Weight},
-    icons, lang::Lang, motion::{self, Spring, Tone}, system::{self, Net}, windows::{Window, Windows},
+    icons, lang::Lang, motion::{self, Spring, Tone}, night::Night, system::{self, Net}, windows::{Window, Windows},
 };
+use panel::{Act, Kind, Panel};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState, FrameCallbackData, Region},
     delegate_registry,
@@ -11,16 +12,19 @@ use smithay_client_toolkit::{
     reexports::client::{
         Connection, QueueHandle,
         globals::registry_queue_init,
-        protocol::{wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
+        protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
     },
     registry::{ProvidesRegistryState, RegistryState},
     registry_handlers,
-    seat::{Capability, SeatHandler, SeatState, pointer::{PointerEvent, PointerEventKind, PointerHandler}},
+    seat::{Capability, SeatHandler, SeatState, keyboard::Keysym, pointer::{PointerEvent, PointerEventKind, PointerHandler}},
     shell::{WaylandSurface, wlr_layer::{Anchor, Layer, LayerShell, LayerShellHandler, LayerSurface, LayerSurfaceConfigure}},
     shm::{Shm, ShmHandler, slot::SlotPool},
 };
 use std::{os::{fd::{AsFd, AsRawFd}, unix::net::UnixDatagram}, time::{Duration, Instant}};
+use wayland_protocols_wlr::gamma_control::v1::client::{zwlr_gamma_control_manager_v1::ZwlrGammaControlManagerV1, zwlr_gamma_control_v1::ZwlrGammaControlV1};
 use wayland_protocols_wlr::foreign_toplevel::v1::client::zwlr_foreign_toplevel_manager_v1::ZwlrForeignToplevelManagerV1;
+
+mod panel;
 
 // design sizes, for a screen 1080 pixels high
 const BAR: f32 = 64.0;
@@ -47,6 +51,8 @@ enum Hit {
     Next,
     Sound,
     Right,
+    /// 0 lock, 1 restart, 2 shut down
+    Act(u8),
 }
 
 struct Item {
@@ -112,6 +118,23 @@ pub struct Shell {
     battery_warned: u32,
     minute: u32,
     next_status: Instant,
+
+    qh: QueueHandle<Shell>,
+    output: Option<wl_output::WlOutput>,
+    panel: Option<Panel>,
+    keyboard: Option<wl_keyboard::WlKeyboard>,
+    /// The key that is down, what it types, and when it repeats
+    held: Option<(Keysym, String, Instant)>,
+    /// Where the three parts of the bar are
+    rects: [Rect; 3],
+    /// Notifications go to the day panel only
+    quiet: bool,
+    past: Vec<(String, Note)>,
+    gamma: Option<ZwlrGammaControlManagerV1>,
+    nights: Vec<ZwlrGammaControlV1>,
+    /// A slider was moved: brightness or volume, and the new value
+    pending: Option<(bool, u32)>,
+    next_set: Instant,
 }
 
 pub fn run() -> Result<(), String> {
@@ -177,22 +200,32 @@ pub fn run() -> Result<(), String> {
         battery_warned: 100,
         minute: 99,
         next_status: now,
+        qh: qh.clone(),
+        output: None,
+        panel: None,
+        keyboard: None,
+        held: None,
+        rects: [Rect::default(); 3],
+        quiet: false,
+        past: vec![],
+        gamma: globals.bind(&qh, 1..=1, Night).ok(),
+        nights: vec![],
+        pending: None,
+        next_set: now,
     };
     s.pin_apps();
     s.open_layer(&qh);
-    if let Ok(me) = std::env::current_exe() {
-        apps::start(&[me.to_string_lossy().into_owned(), "volume".into(), "read".into()]);
-    }
+    s.own(&["volume", "read"]);
 
     loop {
         queue.dispatch_pending(&mut s).map_err(|e| e.to_string())?;
         let wait = s.update(&qh);
         conn.flush().map_err(|e| e.to_string())?;
         let Some(guard) = queue.prepare_read() else { continue };
-        let mut fds = [guard.connection_fd().as_fd().as_raw_fd(), socket.as_raw_fd(), s.bus.as_ref().map_or(-1, |b| b.fd())]
+        let mut fds = [guard.connection_fd().as_fd().as_raw_fd(), socket.as_raw_fd(), s.bus.as_ref().map_or(-1, |b| b.fd()), s.panel.as_ref().and_then(|p| p.wifi.as_ref()).map_or(-1, |w| w.fd())]
             .map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 });
-        // SAFETY: `fds` is an array of three valid entries; negative numbers are skipped.
-        let n = unsafe { libc::poll(fds.as_mut_ptr(), 3, wait.as_millis().min(60_000) as i32 + 1) };
+        // SAFETY: `fds` is an array of four valid entries; negative numbers are skipped.
+        let n = unsafe { libc::poll(fds.as_mut_ptr(), 4, wait.as_millis().min(60_000) as i32 + 1) };
         if n <= 0 {
             continue;
         }
@@ -217,6 +250,9 @@ pub fn run() -> Result<(), String> {
                 Some(Ok(events)) => events.into_iter().for_each(|e| s.bus_event(e)),
                 _ => s.bus = None,
             }
+        }
+        if fds[3].revents != 0 {
+            s.wifi_news();
         }
     }
 }
@@ -335,6 +371,8 @@ impl Shell {
         let p: Vec<&str> = m.split_whitespace().collect();
         let n = |i: usize| p.get(i).and_then(|x| x.parse::<u32>().ok()).unwrap_or(0).min(100);
         match p.first() {
+            // our own slider: the hand is ahead of the answers
+            Some(&"volume" | &"light") if n(if p[0] == "light" { 2 } else { 3 }) == 0 && self.panel.as_ref().is_some_and(|p| p.drag.is_some()) => {}
             Some(&"volume") => {
                 (self.volume, self.muted) = (n(1), n(2) == 1);
                 let v = if self.muted { 0.0 } else { self.volume as f32 / 100.0 };
@@ -347,11 +385,27 @@ impl Shell {
             }
             Some(&"light") => {
                 self.light_x.to(n(1) as f32 / 100.0);
-                self.show(View::Light);
+                if n(2) == 1 {
+                    self.show(View::Light);
+                }
             }
+            Some(&"open") => match p.get(1) {
+                Some(&"menu") => self.toggle_panel(Kind::Menu),
+                Some(&"control") => self.toggle_panel(Kind::Control),
+                Some(&"day") => self.toggle_panel(Kind::Day),
+                _ => {}
+            },
             _ => {}
         }
         self.dirty = true;
+    }
+
+    /// Runs one of our own commands.
+    fn own(&self, args: &[&str]) {
+        if let Ok(me) = std::env::current_exe() {
+            let all: Vec<String> = std::iter::once(me.to_string_lossy().into_owned()).chain(args.iter().map(|a| a.to_string())).collect();
+            apps::start(&all);
+        }
     }
 
     fn show(&mut self, v: View) {
@@ -363,6 +417,15 @@ impl Shell {
         match e {
             Event::Note(note) => {
                 let old = self.notes.iter().position(|n| matches!(&n.0, View::Note { note: o, .. } if o.id == note.id));
+                self.past.retain(|p| p.1.id != note.id);
+                if self.past.len() >= 20 {
+                    self.past.remove(0);
+                }
+                let n = system::now();
+                self.past.push((format!("{:02}:{:02}", n.hour, n.minute), note.clone()));
+                if self.quiet {
+                    return;
+                }
                 let v = (View::Note { note, icon: None }, None);
                 match old {
                     Some(i) => self.notes[i] = v,
@@ -465,6 +528,20 @@ impl Shell {
             wake = wake.min(t);
         }
 
+        if let Some(t) = self.panel_time(now) {
+            wake = wake.min(t);
+        }
+        if let Some((light, n)) = self.pending {
+            // a slider moves faster than the sound system answers
+            if now >= self.next_set {
+                self.own(&[if light { "light" } else { "volume" }, "set", &n.to_string()]);
+                self.pending = None;
+                self.next_set = now + Duration::from_millis(100);
+            } else {
+                wake = wake.min(self.next_set);
+            }
+        }
+        let day = self.is_open(Kind::Day);
         let view = match (&self.show_until, self.notes.first(), &self.track) {
             (Some(s), ..) => s.0.clone(),
             (_, Some(n), _) => n.0.clone(),
@@ -479,8 +556,8 @@ impl Shell {
             self.dirty = true;
         }
         // the sound wave of a playing song moves calmly, 12 times a second
-        let playing = matches!(self.view, View::Music) && self.track.as_ref().is_some_and(|t| t.playing) && !self.config.reduced_motion;
-        if playing || (self.view == View::MusicOpen && now > self.last + Duration::from_millis(500)) {
+        let playing = matches!(self.view, View::Music) && self.track.as_ref().is_some_and(|t| t.playing) && !self.config.reduced_motion && !day;
+        if playing || ((self.view == View::MusicOpen || (day && self.track.as_ref().is_some_and(|t| t.playing))) && now > self.last + Duration::from_millis(500)) {
             let next = self.last + Duration::from_millis(if playing { 83 } else { 500 });
             self.dirty |= now >= next;
             wake = wake.min(next.max(now));
@@ -491,7 +568,8 @@ impl Shell {
         }
         if self.waiting_frame {
             // the window manager says when to go on; when the bar is hidden it says nothing
-            return self.next_status.saturating_duration_since(now);
+            let other = [self.held.as_ref().map(|h| h.2), self.pending.map(|_| self.next_set)].into_iter().flatten().min();
+            return other.map_or(self.next_status, |o| o.min(self.next_status)).saturating_duration_since(now);
         }
         wake.saturating_duration_since(now)
     }
@@ -499,6 +577,7 @@ impl Shell {
     fn moving(&self) -> bool {
         [&self.left_w, &self.pill_w, &self.pill_h, &self.right_w, &self.fade, &self.volume_x, &self.light_x].iter().any(|s| s.moving())
             || self.items.iter().any(|i| i.lift.moving() || i.show.moving())
+            || self.panel_moving()
     }
 
     // ---- drawing ----
@@ -507,9 +586,12 @@ impl Shell {
         let s = self.scale();
         let (w, h) = ((self.width as i32) * self.factor, self.surface_height() as i32 * self.factor);
         // sizes everything wants to have
-        let (pw, ph) = self.pill(&self.view.clone(), None, s, 0.0, 0.0);
+        let (pw, ph) = match self.grown_pill(s) {
+            Some(size) => size,
+            None => self.pill(&self.view.clone(), None, s, 0.0, 0.0),
+        };
         let lw = self.left(None, s, 0.0, 0.0);
-        let rw = self.right(None, s, 0.0, 0.0);
+        let rw = if self.is_open(Kind::Control) { panel::CONTROL_W * s } else { self.right(None, s, 0.0, 0.0) };
         let dt = now.saturating_duration_since(self.last).min(Duration::from_millis(33));
         self.last = now;
         for (spring, target) in [(&mut self.left_w, lw), (&mut self.pill_w, pw), (&mut self.pill_h, ph), (&mut self.right_w, rw)] {
@@ -528,11 +610,12 @@ impl Shell {
             i.show.step(dt, r);
         }
         self.dirty = false;
+        self.step_panel(dt, r);
 
         let Some(mut pool) = self.pool.take() else { return };
         if let Ok((buffer, px)) = pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) {
             px.fill(0);
-            let mut cv = Canvas { px, w, h, clip: Rect::new(0.0, 0.0, w as f32, h as f32) };
+            let mut cv = Canvas { px, w, h, clip: Rect::new(0.0, 0.0, w as f32, h as f32), alpha: 1.0 };
             let parts = self.paint(&mut cv, s);
             if let Some(l) = &self.layer {
                 let surface = l.wl_surface();
@@ -552,6 +635,7 @@ impl Shell {
             }
         }
         self.pool = Some(pool);
+        self.draw_panel(s);
     }
 
     /// Draws the three parts and returns where they are.
@@ -570,9 +654,12 @@ impl Shell {
         let left = Rect::new(lx, bottom - bar, lw, bar);
         let pill = Rect::new(px, bottom - ph, pw, ph);
         let right = Rect::new(rx, bottom - bar, rw, bar);
+        self.rects = [left, pill, right];
+        // the day panel is the pill itself, drawn on the panel's own surface
+        let day = self.panel.as_ref().is_some_and(|p| p.kind == Kind::Day && p.ready);
         let mut parts = vec![];
         if style == Style::Single {
-            let top = ph.max(bar);
+            let top = if day { bar } else { ph.max(bar) };
             let one = Rect::new(lx, bottom - top, lw + pw + rw, top);
             cv.glass(one, bar / 2.0, s);
             for x in [px, rx] {
@@ -580,6 +667,7 @@ impl Shell {
             }
             parts.push(one);
         } else {
+            let pill = if day { Rect::default() } else { pill };
             for r in [left, pill, right].into_iter().filter(|r| r.w > 1.0) {
                 cv.glass(r, r.h / 2.0, s);
                 parts.push(r);
@@ -590,9 +678,22 @@ impl Shell {
         self.left(Some(cv), s, left.x, left.y);
         cv.clip = right;
         self.hits.push((right, Hit::Right));
-        self.right(Some(cv), s, right.x, right.y);
+        let foot = self.panel.as_ref().filter(|p| p.kind == Kind::Control).map_or(0.0, |p| p.show.x.clamp(0.0, 1.0));
+        if foot < 0.4 {
+            cv.alpha = 1.0 - foot * 2.5;
+            self.right(Some(cv), s, right.x, right.y);
+        }
+        if foot > 0.375 {
+            cv.alpha = foot * 1.6 - 0.6;
+            self.foot(cv, s, right.x + right.w - panel::CONTROL_W * s, right.y);
+        }
+        cv.alpha = 1.0;
         cv.clip = pill;
-        self.hits.push((pill, Hit::Pill));
+        self.hits.push((Rect { y: pill.y.max(bottom - bar - 10.0 * s), h: pill.h.min(bar + 10.0 * s), ..pill }, Hit::Pill));
+        if day {
+            cv.clip = all;
+            return parts;
+        }
         // the old content leaves quickly, the new one follows; both stay centred while the pill grows
         let f = self.fade.x.clamp(0.0, 1.0);
         for (v, a) in [(self.old_view.clone(), 1.0 - f * 2.5), (self.view.clone(), f * 1.6 - 0.6)] {
@@ -697,7 +798,7 @@ impl Shell {
                 let body = Rect::new(ix + 2.0 * s, mid - 6.5 * s, 22.0 * s, 13.0 * s);
                 self.ink.icon(cv, "M6 5.500h12a4 4 0 0 1 4 4v5a4 4 0 0 1-4 4h-12a4 4 0 0 1-4-4v-5a4 4 0 0 1 4-4z", 24.0 * s, ix, mid - 12.0 * s, c);
                 cv.round(Rect::new(body.x + body.w + 1.6 * s, mid - 2.5 * s, line, 5.0 * s), line / 2.0, c);
-                cv.round(Rect::new(ix + 5.0 * s, mid - 3.2 * s, (14.0 * b.percent as f32 / 100.0).max(1.5) * s, 6.4 * s), 1.8 * s, if b.charging { Color::ACCENT } else { c });
+                cv.round(Rect::new(ix + 5.0 * s, mid - 3.2 * s, (14.0 * b.percent as f32 / 100.0).max(1.5) * s, 6.4 * s), 1.8 * s, if b.charging && b.percent < 95 { Color::ACCENT } else { c });
                 self.ink.text(cv, &t, Weight::Medium, 17.0 * s, x + pen + 37.0 * s, mid, c);
             }
             pen += 37.0 * s + self.ink.width(&t, Weight::Medium, 17.0 * s);
@@ -854,12 +955,7 @@ impl Shell {
             let artist = self.ink.fit(&t.artist, Weight::Regular, 15.0 * s, w - tw - 8.0 * s);
             self.ink.text(cv, &artist, Weight::Regular, 15.0 * s, x + tw + 8.0 * s, r.y + 27.0 * s, Color::SOFT.alpha(a));
         }
-        if t.length > 1.0 {
-            let gone = t.position + if t.playing { t.at.elapsed().as_secs_f32() } else { 0.0 };
-            let line = Rect::new(x, r.y + 48.0 * s, w, 3.0 * s);
-            cv.round(line, 1.5 * s, Color::PALE.alpha(a));
-            cv.round(Rect { w: w * (gone / t.length).clamp(0.0, 1.0), ..line }, 1.5 * s, Color::ACCENT.alpha(a));
-        }
+        self.progress(cv, a, t, s, Rect::new(x, r.y + 48.0 * s, w, 3.0 * s));
         for (i, (icon, hit, size)) in [(if t.playing { icons::PAUSE } else { icons::PLAY }, Hit::PlayPause, 28.0), (icons::NEXT, Hit::Next, 24.0)].into_iter().enumerate() {
             let b = Rect::new(r.x + r.w - (18.0 + 90.0 - i as f32 * 46.0) * s, r.y + 14.0 * s, 44.0 * s, 44.0 * s);
             if self.mouse.is_some_and(|(x, y)| b.has(x, y)) {
@@ -867,6 +963,14 @@ impl Shell {
             }
             self.ink.solid(cv, icon, size * s, b.x + (22.0 - size / 2.0) * s, b.y + (22.0 - size / 2.0) * s, Color::TEXT.alpha(a));
             self.hits.push((b, hit));
+        }
+    }
+
+    fn progress(&self, cv: &mut Canvas, a: f32, t: &Track, s: f32, line: Rect) {
+        if t.length > 1.0 {
+            let gone = t.position + if t.playing { t.at.elapsed().as_secs_f32() } else { 0.0 };
+            cv.round(line, 1.5 * s, Color::PALE.alpha(a));
+            cv.round(Rect { w: line.w * (gone / t.length).clamp(0.0, 1.0), ..line }, 1.5 * s, Color::ACCENT.alpha(a));
         }
     }
 
@@ -878,14 +982,14 @@ impl Shell {
     }
 
     fn click(&mut self, button: u32) {
-        let own = |a: [&str; 2]| {
-            if let Ok(me) = std::env::current_exe() {
-                apps::start(&[me.to_string_lossy().into_owned(), a[0].into(), a[1].into()]);
-            }
-        };
         match self.over() {
-            Some(Hit::App(n)) => self.click_app(n, button == 0x112),
-            Some(Hit::Sound) => own(["volume", "mute"]),
+            Some(Hit::App(n)) => {
+                self.click_app(n, button == 0x112);
+                self.close_panel();
+            }
+            Some(Hit::Menu) => self.toggle_panel(Kind::Menu),
+            Some(Hit::Right | Hit::Sound) => self.toggle_panel(Kind::Control),
+            Some(Hit::Act(n)) => self.act([Act::Lock, Act::Restart, Act::Off][n.min(2) as usize].clone()),
             Some(h @ (Hit::PlayPause | Hit::Next)) => {
                 if let Some(b) = &mut self.bus {
                     b.control(if h == Hit::Next { "Next" } else { "PlayPause" });
@@ -897,6 +1001,8 @@ impl Shell {
                     if let (Some(b), true) = (&mut self.bus, note.id > 0) {
                         if note.opens { b.open(note.id) } else { b.closed(note.id, 2) }
                     }
+                } else {
+                    self.toggle_panel(Kind::Day);
                 }
             }
             _ => {}
@@ -908,10 +1014,21 @@ impl Shell {
 impl PointerHandler for Shell {
     fn pointer_frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_pointer::WlPointer, events: &[PointerEvent]) {
         for e in events {
+            let on_panel = self.panel.as_ref().is_some_and(|p| p.layer.wl_surface() == &e.surface);
+            if !on_panel && self.layer.as_ref().is_none_or(|l| l.wl_surface() != &e.surface) {
+                continue; // a panel that is already gone
+            }
             let before = self.over();
             match e.kind {
                 PointerEventKind::Leave { .. } => self.mouse = None,
                 _ => self.mouse = Some((e.position.0 as f32 * self.factor as f32, e.position.1 as f32 * self.factor as f32)),
+            }
+            if on_panel {
+                let (x, y) = (e.position.0 as f32 * self.factor as f32, e.position.1 as f32 * self.factor as f32);
+                self.mouse = self.mouse.map(|m| (m.0, m.1 - self.panel_above()));
+                if !self.panel_mouse(x, y, &e.kind) {
+                    self.mouse = None;
+                }
             }
             let after = self.over();
             if before != after {
@@ -921,11 +1038,11 @@ impl PointerHandler for Shell {
                 }
             }
             match e.kind {
-                PointerEventKind::Press { button, .. } => self.click(button),
+                PointerEventKind::Press { button, .. } if self.mouse.is_some() => self.click(button),
                 PointerEventKind::Axis { vertical, .. } if matches!(after, Some(Hit::Right | Hit::Sound)) => {
                     let d = if vertical.absolute != 0.0 { vertical.absolute } else { vertical.discrete as f64 };
-                    if let (true, Ok(me)) = (d != 0.0, std::env::current_exe()) {
-                        apps::start(&[me.to_string_lossy().into_owned(), "volume".into(), if d < 0.0 { "up" } else { "down" }.into()]);
+                    if d != 0.0 {
+                        self.own(&["volume", if d < 0.0 { "up" } else { "down" }]);
                     }
                 }
                 _ => {}
@@ -941,6 +1058,7 @@ impl CompositorHandler for Shell {
         self.waiting_frame = false;
     }
     fn surface_enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, o: &wl_output::WlOutput) {
+        self.output = Some(o.clone());
         self.screen_changed(o);
     }
     fn surface_leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {}
@@ -967,7 +1085,12 @@ impl OutputHandler for Shell {
 }
 
 impl LayerShellHandler for Shell {
-    fn closed(&mut self, _: &Connection, qh: &QueueHandle<Self>, _: &LayerSurface) {
+    fn closed(&mut self, _: &Connection, qh: &QueueHandle<Self>, l: &LayerSurface) {
+        if self.layer.as_ref().is_none_or(|b| b.wl_surface() != l.wl_surface()) {
+            return self.drop_panel();
+        }
+        self.drop_panel();
+        self.output = None;
         // the screen was unplugged; move to another one, or wait for one
         self.layer = None;
         self.ready = false;
@@ -975,7 +1098,10 @@ impl LayerShellHandler for Shell {
             self.open_layer(qh);
         }
     }
-    fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &LayerSurface, c: LayerSurfaceConfigure, _: u32) {
+    fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, l: &LayerSurface, c: LayerSurfaceConfigure, _: u32) {
+        if self.layer.as_ref().is_none_or(|b| b.wl_surface() != l.wl_surface()) {
+            return self.configure_panel(&c);
+        }
         self.width = c.new_size.0.max(1);
         self.ready = true;
         self.dirty = true;
@@ -992,6 +1118,9 @@ impl SeatHandler for Shell {
         if c == Capability::Pointer && self.pointer.is_none() {
             self.pointer = self.seats.get_pointer(qh, &seat).ok();
         }
+        if c == Capability::Keyboard && self.panel.as_ref().is_some_and(|p| !p.closing) && self.keyboard.is_none() {
+            self.keyboard = self.seats.get_keyboard(qh, &seat, None).ok();
+        }
         self.seat = Some(seat);
     }
     fn remove_capability(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat, c: Capability) {
@@ -1000,6 +1129,9 @@ impl SeatHandler for Shell {
         {
             p.release();
             self.mouse = None;
+        }
+        if c == Capability::Keyboard {
+            self.drop_keyboard();
         }
     }
     fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {

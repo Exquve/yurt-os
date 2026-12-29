@@ -26,6 +26,32 @@ pub fn battery(sys: &str) -> Option<Battery> {
     Some(Battery { percent, charging: matches!(status.as_str(), "Charging" | "Full" | "Not charging") })
 }
 
+/// Minutes until the battery is empty, when the hardware tells its use.
+pub fn battery_minutes(sys: &str) -> Option<u32> {
+    fs::read_dir(format!("{sys}/class/power_supply")).ok()?.flatten().map(|e| e.path()).find_map(|p| {
+        let n = |f: &str| read(p.join(f))?.parse::<f64>().ok();
+        let (left, rate) = n("energy_now").zip(n("power_now")).or(n("charge_now").zip(n("current_now")))?;
+        let m = left / rate.abs() * 60.0;
+        (rate.abs() > 1.0 && m < 6000.0 && read(p.join("status")).as_deref() == Some("Discharging")).then_some(m as u32)
+    })
+}
+
+/// The screen's brightness control: name, value now, highest value.
+pub fn light(sys: &str) -> Option<(String, u32, u32)> {
+    let e = fs::read_dir(format!("{sys}/class/backlight")).ok()?.flatten().next()?;
+    let n = |f: &str| read(e.path().join(f))?.parse::<u32>().ok();
+    Some((e.file_name().to_string_lossy().into_owned(), n("brightness")?, n("max_brightness")?.max(1)))
+}
+
+/// Days in a month, and the weekday (0 is Sunday) of its first day. `month` counts from 0.
+pub fn month(year: i32, month: usize) -> (u32, usize) {
+    let leap = year % 4 == 0 && year % 100 != 0 || year % 400 == 0;
+    let days = [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month % 12];
+    let y = if month < 2 { year - 1 } else { year };
+    let first = (y + y / 4 - y / 100 + y / 400 + [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4][month % 12] + 1) % 7;
+    (days, first as usize)
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Net {
     None,
@@ -98,6 +124,7 @@ pub struct Now {
     pub day: u32,
     pub month: usize,
     pub weekday: usize,
+    pub year: i32,
 }
 
 pub fn now() -> Now {
@@ -114,6 +141,7 @@ pub fn now() -> Now {
         day: tm.tm_mday as u32,
         month: tm.tm_mon as usize,
         weekday: tm.tm_wday as usize,
+        year: tm.tm_year + 1900,
     }
 }
 
@@ -143,6 +171,22 @@ mod tests {
         ]);
         assert_eq!(battery(&d.0), Some(Battery { percent: 78, charging: false }));
         assert_eq!(battery("/nonexistent"), None);
+    }
+    #[test]
+    fn battery_time_and_light() {
+        let d = dir("time", &[
+            ("class/power_supply/BAT0/energy_now", "30000000\n"), ("class/power_supply/BAT0/power_now", "15000000\n"), ("class/power_supply/BAT0/status", "Discharging\n"),
+            ("class/backlight/x/brightness", "7\n"), ("class/backlight/x/max_brightness", "7\n"),
+        ]);
+        assert_eq!(battery_minutes(&d.0), Some(120));
+        assert_eq!(light(&d.0), Some(("x".into(), 7, 7)));
+        assert_eq!(light("/nonexistent"), None);
+    }
+    #[test]
+    fn calendar() {
+        assert_eq!(month(2026, 11), (31, 2)); // 1 December 2026 is a Tuesday
+        assert_eq!(month(2028, 1), (29, 2));
+        assert_eq!(month(2027, 0), (31, 5));
     }
     #[test]
     fn network_states() {

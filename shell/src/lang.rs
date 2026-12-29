@@ -11,6 +11,34 @@ pub struct Lang {
     memory_body: String,
     pub battery_title: String,
     battery_body: String,
+    pub short_days: Vec<String>,
+    long_date: String,
+    pub search: String,
+    pub nothing: String,
+    pub notifications: String,
+    pub on: String,
+    pub off: String,
+    pub silent: String,
+    pub battery: String,
+    pub charging: String,
+    pub time_left: String,
+    pub night: String,
+    pub wifi: String,
+    pub not_connected: String,
+    pub connected: String,
+    pub connecting: String,
+    pub wrong: String,
+    pub no_networks: String,
+    pub password: String,
+    pub no_password: String,
+    pub again_off: String,
+    pub again_restart: String,
+    pub clear: String,
+    pub no_notes: String,
+    pub unlock: String,
+    pub checking: String,
+    pub bad_password: String,
+    pub caps: String,
 }
 
 fn list(s: &str) -> Vec<String> {
@@ -29,6 +57,34 @@ impl Lang {
             memory_body: "Using the most: {app}".into(),
             battery_title: "Battery is low".into(),
             battery_body: "{n} left, plug in the charger".into(),
+            short_days: list("Su,Mo,Tu,We,Th,Fr,Sa"),
+            long_date: "{day} {month} {year}".into(),
+            search: "Search apps".into(),
+            nothing: "Nothing found".into(),
+            notifications: "Notifications".into(),
+            on: "On".into(),
+            off: "Off".into(),
+            silent: "Silent".into(),
+            battery: "Battery".into(),
+            charging: "Charging".into(),
+            time_left: "{h} h {m} min left".into(),
+            night: "Night light".into(),
+            wifi: "Wi-Fi".into(),
+            not_connected: "Not connected".into(),
+            connected: "Connected".into(),
+            connecting: "Connecting…".into(),
+            wrong: "Could not connect, check the password".into(),
+            no_networks: "Looking for networks…".into(),
+            password: "Password".into(),
+            no_password: "No password".into(),
+            again_off: "Click again to shut down".into(),
+            again_restart: "Click again to restart".into(),
+            clear: "Clear".into(),
+            no_notes: "No notifications".into(),
+            unlock: "Type your password to unlock".into(),
+            checking: "Checking…".into(),
+            bad_password: "Wrong password".into(),
+            caps: "Caps Lock is on".into(),
         }
     }
 
@@ -47,6 +103,34 @@ impl Lang {
                 "memory_body" => l.memory_body = v,
                 "battery_title" => l.battery_title = v,
                 "battery_body" => l.battery_body = v,
+                "short_days" if list(&v).len() == 7 => l.short_days = list(&v),
+                "long_date" => l.long_date = v,
+                "search" => l.search = v,
+                "nothing" => l.nothing = v,
+                "notifications" => l.notifications = v,
+                "on" => l.on = v,
+                "off" => l.off = v,
+                "silent" => l.silent = v,
+                "battery" => l.battery = v,
+                "charging" => l.charging = v,
+                "time_left" => l.time_left = v,
+                "night" => l.night = v,
+                "wifi" => l.wifi = v,
+                "not_connected" => l.not_connected = v,
+                "connected" => l.connected = v,
+                "connecting" => l.connecting = v,
+                "wrong" => l.wrong = v,
+                "no_networks" => l.no_networks = v,
+                "password" => l.password = v,
+                "no_password" => l.no_password = v,
+                "again_off" => l.again_off = v,
+                "again_restart" => l.again_restart = v,
+                "clear" => l.clear = v,
+                "no_notes" => l.no_notes = v,
+                "unlock" => l.unlock = v,
+                "checking" => l.checking = v,
+                "bad_password" => l.bad_password = v,
+                "caps" => l.caps = v,
                 _ => {}
             }
         }
@@ -69,6 +153,12 @@ impl Lang {
     }
     pub fn battery_body(&self, n: u32) -> String {
         self.battery_body.replace("{n}", &self.percent(n))
+    }
+    pub fn long_date(&self, day: u32, month: usize, year: i32) -> String {
+        self.long_date.replace("{day}", &day.to_string()).replace("{month}", &self.months[month % 12]).replace("{year}", &year.to_string())
+    }
+    pub fn time_left(&self, minutes: u32) -> String {
+        self.time_left.replace("{h}", &(minutes / 60).to_string()).replace("{m}", &(minutes % 60).to_string())
     }
     pub fn date(&self, weekday: usize, day: u32, month: usize) -> String {
         self.date

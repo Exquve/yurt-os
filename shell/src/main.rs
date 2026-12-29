@@ -6,9 +6,12 @@ mod control;
 mod draw;
 mod icons;
 mod lang;
+mod lock;
 mod motion;
+mod night;
 mod shell;
 mod system;
+mod wifi;
 mod windows;
 
 fn main() {

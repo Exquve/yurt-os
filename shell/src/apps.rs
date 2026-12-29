@@ -7,6 +7,8 @@ pub struct App {
     pub name: String,
     pub exec: Vec<String>,
     pub icon: String,
+    /// Shown in the menu
+    pub listed: bool,
 }
 
 fn data_dirs() -> Vec<PathBuf> {
@@ -50,12 +52,16 @@ pub fn parse(id: &str, text: &str, lang: &str) -> Option<App> {
     if get("Hidden") == Some("true") {
         return None;
     }
-    let exec = split(get("Exec")?);
+    let mut exec = split(get("Exec")?);
+    if get("Terminal") == Some("true") {
+        exec.splice(0..0, ["foot".to_string(), "-e".to_string()]);
+    }
     (!exec.is_empty()).then(|| App {
         id: id.into(),
         name: get(&format!("Name[{lang}]")).or(get("Name")).unwrap_or(id).into(),
         exec,
         icon: get("Icon").unwrap_or(id).into(),
+        listed: get("NoDisplay") != Some("true") && get("OnlyShowIn").is_none_or(|o| o.split(';').any(|d| d == "Yurt")),
     })
 }
 
@@ -73,6 +79,67 @@ pub fn find(id: &str, lang: &str) -> Option<App> {
         }
     }
     None
+}
+
+/// Lower case, without accents, so "muzik" finds "Müzik".
+pub fn fold(s: &str) -> String {
+    s.chars()
+        .flat_map(char::to_lowercase)
+        .filter_map(|c| match c {
+            '\u{307}' => None,
+            'ı' | 'í' | 'î' => Some('i'),
+            'ş' => Some('s'),
+            'ğ' => Some('g'),
+            'ç' => Some('c'),
+            'ö' | 'ó' | 'ô' => Some('o'),
+            'ü' | 'ú' | 'û' => Some('u'),
+            'á' | 'à' | 'â' | 'ä' => Some('a'),
+            'é' | 'è' | 'ê' => Some('e'),
+            c => Some(c),
+        })
+        .collect()
+}
+
+/// Every app for the menu, by name. A file in the user's own folder replaces the system's.
+pub fn all(lang: &str) -> Vec<App> {
+    let mut found: Vec<App> = vec![];
+    for d in data_dirs() {
+        for e in fs::read_dir(d.join("applications")).into_iter().flatten().flatten() {
+            let file = e.file_name().to_string_lossy().into_owned();
+            let Some(id) = file.strip_suffix(".desktop") else { continue };
+            if found.iter().any(|a| a.id == id) || id.ends_with("foot-server") || id.ends_with("footclient") {
+                continue;
+            }
+            found.extend(fs::read_to_string(e.path()).ok().and_then(|t| parse(id, &t, lang)));
+        }
+    }
+    found.retain(|a| a.listed);
+    found.sort_by_cached_key(|a| fold(&a.name));
+    found
+}
+
+/// Positions of the apps that fit the typed text, names that start with it first.
+pub fn search(all: &[App], text: &str) -> Vec<usize> {
+    let t = fold(text.trim());
+    let mut hits: Vec<(usize, usize)> = all
+        .iter()
+        .enumerate()
+        .filter_map(|(i, a)| {
+            let n = fold(&a.name);
+            let rank = if n.starts_with(&t) {
+                0
+            } else if n.split_whitespace().any(|w| w.starts_with(&t)) {
+                1
+            } else if n.contains(&t) || a.id.to_lowercase().contains(&t) {
+                2
+            } else {
+                return None;
+            };
+            Some((rank, i))
+        })
+        .collect();
+    hits.sort();
+    hits.into_iter().map(|h| h.1).collect()
 }
 
 pub fn icon_png(name: &str) -> Option<Vec<u8>> {
@@ -132,6 +199,18 @@ mod tests {
         assert!(parse("x", "[Desktop Entry]\nHidden=true\nExec=a", "en").is_none());
         assert!(parse("x", "", "en").is_none());
         assert_eq!(split("a 100%% \"\""), ["a", "100%", ""]);
+    }
+    #[test]
+    fn menu_search() {
+        let app = |n: &str| parse(&n.to_lowercase(), &format!("[Desktop Entry]\nName={n}\nExec=a"), "en").unwrap();
+        let all = [app("Müzik Çalar"), app("Google Chrome"), app("Çizim"), app("IRC")];
+        assert_eq!(search(&all, "muz"), [0]);
+        assert_eq!(search(&all, "chr"), [1]);
+        assert_eq!(search(&all, "c"), [2, 0, 1, 3]);
+        assert_eq!(search(&all, " "), [0, 1, 2, 3]);
+        assert!(search(&all, "zzz").is_empty());
+        assert!(!parse("a", "[Desktop Entry]\nExec=a\nNoDisplay=true", "en").unwrap().listed);
+        assert_eq!(parse("a", "[Desktop Entry]\nExec=top\nTerminal=true", "en").unwrap().exec, ["foot", "-e", "top"]);
     }
     #[test]
     fn no_paths_as_ids() {

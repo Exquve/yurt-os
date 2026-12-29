@@ -28,6 +28,11 @@ impl Rect {
     pub fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
         Rect { x, y, w, h }
     }
+    /// The part both have, empty when they do not touch.
+    pub fn cut(&self, o: Rect) -> Rect {
+        let (x, y) = (self.x.max(o.x), self.y.max(o.y));
+        Rect::new(x, y, ((self.x + self.w).min(o.x + o.w) - x).max(0.0), ((self.y + self.h).min(o.y + o.h) - y).max(0.0))
+    }
     pub fn has(&self, x: f32, y: f32) -> bool {
         x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
     }
@@ -47,12 +52,14 @@ pub struct Canvas<'a> {
     pub w: i32,
     pub h: i32,
     pub clip: Rect,
+    /// Opacity of everything drawn
+    pub alpha: f32,
 }
 
 impl Canvas<'_> {
     #[inline]
     fn blend(&mut self, x: i32, y: i32, c: Color, cover: f32) {
-        let a = (c.3 * cover * 256.0) as u32;
+        let a = (c.3 * cover * self.alpha * 256.0) as u32;
         if a == 0 {
             return;
         }
@@ -126,6 +133,7 @@ impl Canvas<'_> {
     }
 
     pub fn image(&mut self, img: &Image, x: f32, y: f32, alpha: f32) {
+        let alpha = alpha * self.alpha;
         let (ox, oy) = (x.round() as i32, y.round() as i32);
         let (x0, y0, x1, y1) = self.bounds(Rect::new(ox as f32, oy as f32, img.size as f32, img.size as f32));
         for py in y0..y1 {
@@ -373,7 +381,7 @@ mod tests {
     #[test]
     fn drawing_outside_the_canvas_is_cut_off() {
         let mut px = vec![0u8; 40 * 20 * 4];
-        let mut cv = Canvas { px: &mut px, w: 40, h: 20, clip: Rect::new(0.0, 0.0, 1e4, 1e4) };
+        let mut cv = Canvas { px: &mut px, w: 40, h: 20, clip: Rect::new(0.0, 0.0, 1e4, 1e4), alpha: 1.0 };
         cv.glass(Rect::new(-30.0, -10.0, 200.0, 50.0), 16.0, 1.0);
         let mut i = Ink::new();
         i.text(&mut cv, "Outside", Weight::Semi, 30.0, -20.0, 18.0, Color::TEXT);
