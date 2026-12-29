@@ -6,7 +6,7 @@ pub fn socket_path() -> String {
     format!("{}/yurt-shell.sock", std::env::var("XDG_RUNTIME_DIR").unwrap_or("/tmp".into()))
 }
 
-fn tell(msg: &str) {
+pub fn tell(msg: &str) {
     if let Ok(s) = UnixDatagram::unbound() {
         let _ = s.set_nonblocking(true);
         let _ = s.send_to(msg.as_bytes(), socket_path());
@@ -90,11 +90,18 @@ pub fn run(args: &[String]) -> Result<(), String> {
             tell(&format!("open {w}"));
             Ok(())
         }
+        ["tasks"] => crate::window::run(crate::tasks::Tasks::new),
+        ["settings"] => crate::window::run(crate::settings::Settings::new),
+        ["files", ref to @ ..] => {
+            let to = to.first().map(std::path::PathBuf::from);
+            crate::window::run(|w, l| crate::files::Files::new(w, l, to))
+        }
+        ["wallpaper"] => crate::wallpaper::show(),
         ["lock"] => crate::lock::run(),
         ["lock-screen"] => crate::lock::screen(),
         ["power", "off"] => power("poweroff"),
         ["power", "restart"] => power("reboot"),
-        _ => Err("Usage: yurt-shell [volume up|down|mute|read|set N] [light up|down|set N] [open menu|control|day] [power off|restart] [lock]".into()),
+        _ => Err("Usage: yurt-shell [volume up|down|mute|read|set N] [light up|down|set N] [open menu|control|day] [power off|restart] [lock] [tasks|settings|files [folder]] [wallpaper]".into()),
     }
 }
 

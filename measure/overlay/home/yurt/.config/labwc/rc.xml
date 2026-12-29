@@ -6,6 +6,9 @@
     <keybind key="Super_L" onRelease="yes"><action name="Execute" command="yurt-shell open menu"/></keybind>
     <keybind key="W-a"><action name="Execute" command="yurt-shell open control"/></keybind>
     <keybind key="W-n"><action name="Execute" command="yurt-shell open day"/></keybind>
+    <keybind key="W-e"><action name="Execute" command="yurt-shell files"/></keybind>
+    <keybind key="W-i"><action name="Execute" command="yurt-shell settings"/></keybind>
+    <keybind key="C-S-Escape"><action name="Execute" command="yurt-shell tasks"/></keybind>
     <keybind key="W-l"><action name="Execute" command="yurt-shell lock"/></keybind>
     <keybind key="XF86AudioRaiseVolume"><action name="Execute" command="yurt-shell volume up"/></keybind>
     <keybind key="XF86AudioLowerVolume"><action name="Execute" command="yurt-shell volume down"/></keybind>

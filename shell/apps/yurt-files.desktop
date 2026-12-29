@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Files
+Name[tr]=Dosyalar
+Comment=Folders, pictures and USB drives
+Exec=yurt-shell files %f
+Icon=yurt-files
+Terminal=false
+Categories=System;FileManager;
+MimeType=inode/directory;

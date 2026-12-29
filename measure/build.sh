@@ -9,7 +9,9 @@ cleanup(){ set +e; for m in "$ROOT/proc" "$MNT"/{proc,sys,dev} "$MNT"; do mountp
 trap cleanup EXIT
 mkdir -p "$WORK" "$MNT"
 
-if [ ! -e "$ROOT/.ready" ]; then
+# start again when the package list has changed
+if ! cmp -s "$B/packages.txt" "$ROOT/.ready"; then
+  rm -rf --one-file-system "$ROOT"
   debootstrap --variant=minbase --components=main,non-free-firmware trixie "$ROOT" $MIRROR
   cat > "$ROOT/etc/apt/sources.list" <<L
 deb $MIRROR trixie main non-free-firmware
@@ -25,7 +27,7 @@ L
   # Console font with Turkish letters: take this one file without installing the package
   chroot "$ROOT" sh -ec 'cd /tmp; apt-get download -qq console-setup-linux; mkdir -p /usr/share/yurt; dpkg-deb --fsys-tarfile console-setup-linux_*.deb | tar -xO ./usr/share/consolefonts/Lat15-Fixed16.psf.gz > /usr/share/yurt/console.psf.gz; rm console-setup-linux_*.deb'
   chroot "$ROOT" apt-get clean; rm -rf "$ROOT"/var/lib/apt/lists/*; umount "$ROOT/proc"
-  touch "$ROOT/.ready"
+  cp "$B/packages.txt" "$ROOT/.ready"
 fi
 
 # our files and settings
@@ -33,7 +35,7 @@ grep -q '^yurt:' "$ROOT/etc/passwd" || { chroot "$ROOT" useradd -m -u 1000 -s /b
 tar -C "$B/overlay" --owner=0 --group=0 --mode=u+w,go-w -c . | tar -C "$ROOT" --no-overwrite-dir -x
 # our shell, with its language packs
 (cd "$B/../shell" && cargo build --release --locked --target-dir "$WORK/shell")
-install -Dm755 "$WORK/shell/release/yurt-shell" "$ROOT/usr/bin/yurt-shell"; install -Dm644 -t "$ROOT/usr/share/yurt/lang" "$B"/../shell/lang/*.conf
+install -Dm755 "$WORK/shell/release/yurt-shell" "$ROOT/usr/bin/yurt-shell"; install -Dm644 -t "$ROOT/usr/share/yurt/lang" "$B"/../shell/lang/*.conf; install -Dm644 -t "$ROOT/usr/share/applications" "$B"/../shell/apps/*.desktop
 [ -z "${DEV:-}" ] || cp "$B"/dev/usr/local/bin/* "$ROOT/usr/local/bin/"  # see dev/
 chroot "$ROOT" chown -R yurt:yurt /home/yurt; chmod 440 "$ROOT/etc/sudoers.d/yurt"
 echo yurt > "$ROOT/etc/hostname"; printf '127.0.0.1 localhost yurt\n' > "$ROOT/etc/hosts"; echo LANG=C.UTF-8 > "$ROOT/etc/default/locale"
@@ -41,6 +43,8 @@ ln -sf /usr/share/zoneinfo/Etc/UTC "$ROOT/etc/localtime"; ln -sf ../run/systemd/
 : > "$ROOT/etc/machine-id"; mkdir -p "$ROOT/yurt"
 chroot "$ROOT" systemctl -q enable yurt-grow systemd-networkd systemd-resolved systemd-timesyncd iwd
 chroot "$ROOT" systemctl -q disable apt-daily.timer apt-daily-upgrade.timer systemd-networkd-wait-online.service 2>/dev/null || true
+# USB drives: starts when Files asks for it
+chroot "$ROOT" systemctl -q disable udisks2.service
 # not needed at idle: the audio filter example; PulseAudio support starts through its socket when an app asks
 chroot "$ROOT" systemctl -q --global disable filter-chain.service pipewire-pulse.service
 chroot "$ROOT" systemctl -q --global enable pipewire-pulse.socket

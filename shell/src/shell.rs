@@ -2,7 +2,7 @@
 //! show what is happening. Nothing is drawn while nothing changes.
 use crate::{
     apps, bus::{Bus, Event, Note, Track}, config::{Config, Style}, control, draw::{Canvas, Color, Image, Ink, Rect, Weight},
-    icons, lang::Lang, motion::{self, Spring, Tone}, night::Night, system::{self, Net}, windows::{Window, Windows},
+    icons, lang::Lang, motion::{self, Spring, Tone}, night::Night, system::{self, Net}, windows::{HasWindows, Window, Windows},
 };
 use panel::{Act, Kind, Panel};
 use smithay_client_toolkit::{
@@ -51,7 +51,7 @@ enum Hit {
     Next,
     Sound,
     Right,
-    /// 0 lock, 1 restart, 2 shut down
+    /// 0 lock, 1 restart, 2 shut down, 3 settings
     Act(u8),
 }
 
@@ -206,13 +206,14 @@ pub fn run() -> Result<(), String> {
         keyboard: None,
         held: None,
         rects: [Rect::default(); 3],
-        quiet: false,
+        quiet: false, // set below from the settings
         past: vec![],
         gamma: globals.bind(&qh, 1..=1, Night).ok(),
         nights: vec![],
         pending: None,
         next_set: now,
     };
+    s.quiet = s.config.quiet;
     s.pin_apps();
     s.open_layer(&qh);
     s.own(&["volume", "read"]);
@@ -260,7 +261,7 @@ pub fn run() -> Result<(), String> {
 impl Shell {
     /// Design pixels to screen pixels. Text stays readable on small screens.
     fn scale(&self) -> f32 {
-        (self.output_height as f32 / 1080.0).clamp(0.75, 2.0) * self.factor as f32
+        crate::draw::scale(self.output_height, self.config.size) * self.factor as f32
     }
     fn surface_height(&self) -> u32 {
         ((BAR + EDGE + ROOM) * self.scale() / self.factor as f32).ceil() as u32
@@ -318,7 +319,7 @@ impl Shell {
         }
     }
 
-    pub fn windows_changed(&mut self) {
+    fn count_windows(&mut self) {
         for i in &mut self.items {
             (i.open, i.active) = (0, false);
         }
@@ -389,7 +390,15 @@ impl Shell {
                     self.show(View::Light);
                 }
             }
+            Some(&"reload") => self.reload(),
             Some(&"open") => match p.get(1) {
+                // the list of networks, from Settings
+                Some(&"wifi") => {
+                    if !self.is_open(Kind::Control) {
+                        self.toggle_panel(Kind::Control);
+                    }
+                    self.act(Act::WifiPage);
+                }
                 Some(&"menu") => self.toggle_panel(Kind::Menu),
                 Some(&"control") => self.toggle_panel(Kind::Control),
                 Some(&"day") => self.toggle_panel(Kind::Day),
@@ -398,6 +407,24 @@ impl Shell {
             _ => {}
         }
         self.dirty = true;
+    }
+
+    /// The settings file changed.
+    fn reload(&mut self) {
+        let new = Config::load();
+        self.quiet = new.quiet;
+        self.night(new.night);
+        if new.language != self.config.language {
+            self.lang = Lang::load(&new.language);
+        }
+        let pins = new.pins != self.config.pins || new.language != self.config.language;
+        self.config = new;
+        if pins {
+            self.items.clear();
+            self.pin_apps();
+            self.count_windows();
+        }
+        self.resize();
     }
 
     /// Runs one of our own commands.
@@ -726,16 +753,17 @@ impl Shell {
             let a = it.show.x.clamp(0.0, 1.0);
             let tile = Rect::new(x + pen, y + (12.0 + it.lift.x) * s, size, size);
             if it.icon.is_none()
-                && let Some(png) = it.app.as_ref().and_then(|a| apps::icon_png(&a.icon)).filter(|_| it.id != "foot")
+                && let Some(png) = it.app.as_ref().and_then(|a| apps::icon_png(&a.icon)).filter(|_| icons::own(&it.id).is_none())
             {
                 it.icon = Image::from_png(&png, size as i32, false);
             }
             if let Some(i) = &it.icon {
                 cv.image(i, tile.x, tile.y, a);
             } else {
-                cv.round(tile, 11.0 * s, Color(52, 73, 79, a));
-                if it.id == "foot" {
-                    self.ink.icon(cv, icons::TERMINAL, 21.0 * s, tile.x + 9.5 * s, tile.y + 9.5 * s, Color::TEXT.alpha(a));
+                let own = icons::own(&it.id);
+                cv.round(tile, 11.0 * s, own.map_or(Color(52, 73, 79, 1.0), |o| o.1).alpha(a));
+                if let Some((icon, _)) = own {
+                    self.ink.icon(cv, icon, 21.0 * s, tile.x + 9.5 * s, tile.y + 9.5 * s, Color::TEXT.alpha(a));
                 } else {
                     let name = it.app.as_ref().map_or(&it.id, |a| &a.name);
                     let letter: String = name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
@@ -989,7 +1017,7 @@ impl Shell {
             }
             Some(Hit::Menu) => self.toggle_panel(Kind::Menu),
             Some(Hit::Right | Hit::Sound) => self.toggle_panel(Kind::Control),
-            Some(Hit::Act(n)) => self.act([Act::Lock, Act::Restart, Act::Off][n.min(2) as usize].clone()),
+            Some(Hit::Act(n)) => self.act([Act::Lock, Act::Restart, Act::Off, Act::Settings][n.min(3) as usize].clone()),
             Some(h @ (Hit::PlayPause | Hit::Next)) => {
                 if let Some(b) = &mut self.bus {
                     b.control(if h == Hit::Next { "Next" } else { "PlayPause" });
@@ -1008,6 +1036,15 @@ impl Shell {
             _ => {}
         }
         self.dirty = true;
+    }
+}
+
+impl HasWindows for Shell {
+    fn windows(&mut self) -> &mut Vec<Window> {
+        &mut self.windows
+    }
+    fn windows_changed(&mut self) {
+        self.count_windows();
     }
 }
 
@@ -1071,6 +1108,9 @@ impl OutputHandler for Shell {
     fn new_output(&mut self, _: &Connection, qh: &QueueHandle<Self>, o: wl_output::WlOutput) {
         if self.layer.is_none() {
             self.open_layer(qh);
+        }
+        if let (true, Some(m)) = (self.config.night, &self.gamma) {
+            self.nights.push(crate::night::start(m, &o, qh));
         }
         if self.outputs.outputs().count() == 1 {
             self.screen_changed(&o);

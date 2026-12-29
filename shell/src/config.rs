@@ -15,7 +15,18 @@ pub struct Config {
     pub volume: bool,
     pub wifi: bool,
     pub battery: bool,
+    /// Notifications only go to the day panel
+    pub quiet: bool,
+    /// Size of texts and buttons, 1 is normal
+    pub size: f32,
+    /// A picture's path, or a colour such as #0f1e22
+    pub wallpaper: String,
+    pub night: bool,
+    /// Tasks opens with graphs
+    pub advanced: bool,
 }
+
+pub const WALLPAPER: &str = "/usr/share/yurt/wallpaper.png";
 
 pub fn pairs(text: &str) -> impl Iterator<Item = (&str, &str)> {
     text.lines()
@@ -32,10 +43,15 @@ impl Config {
             style: Style::Joined,
             reduced_motion: false,
             language: "en".into(),
-            pins: vec!["google-chrome".into(), "foot".into()],
+            pins: ["google-chrome", "yurt-files", "yurt-settings", "foot"].map(String::from).into(),
             volume: true,
             wifi: true,
             battery: true,
+            quiet: false,
+            size: 1.0,
+            wallpaper: WALLPAPER.into(),
+            night: false,
+            advanced: false,
         };
         for (k, v) in pairs(text) {
             match k {
@@ -53,6 +69,17 @@ impl Config {
                     let on = |n| v.split(',').any(|x| x.trim() == n);
                     (c.volume, c.wifi, c.battery) = (on("volume"), on("wifi"), on("battery"));
                 }
+                "notifications" => c.quiet = v == "silent",
+                "size" => {
+                    c.size = match v {
+                        "small" => 0.9,
+                        "large" => 1.15,
+                        _ => 1.0,
+                    }
+                }
+                "night" => c.night = v == "on",
+                "tasks" => c.advanced = v == "advanced",
+                "wallpaper" => c.wallpaper = v.into(),
                 _ => {}
             }
         }
@@ -60,15 +87,43 @@ impl Config {
     }
 
     pub fn load() -> Self {
-        let dir = std::env::var("XDG_CONFIG_HOME")
-            .unwrap_or_else(|_| format!("{}/.config", std::env::var("HOME").unwrap_or_default()));
-        Self::parse(&std::fs::read_to_string(format!("{dir}/yurt/shell.conf")).unwrap_or_default())
+        Self::parse(&std::fs::read_to_string(path()).unwrap_or_default())
     }
+}
+
+fn path() -> String {
+    let dir = std::env::var("XDG_CONFIG_HOME").unwrap_or_else(|_| format!("{}/.config", std::env::var("HOME").unwrap_or_default()));
+    format!("{dir}/yurt/shell.conf")
+}
+
+/// The text with one value changed; notes and unknown lines stay.
+fn with(text: &str, key: &str, value: &str) -> String {
+    let mine = |l: &str| l.split_once('=').is_some_and(|(k, _)| k.trim() == key);
+    let mut out: Vec<String> = text.lines().filter(|l| !mine(l)).map(String::from).collect();
+    out.push(format!("{key} = {value}"));
+    out.join("\n") + "\n"
+}
+
+/// Changes one setting in the file. A crash in between leaves the old file.
+pub fn save(key: &str, value: &str) -> std::io::Result<()> {
+    let (path, value) = (path(), value.replace('\n', " "));
+    if let Some(d) = std::path::Path::new(&path).parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    let new = with(&std::fs::read_to_string(&path).unwrap_or_default(), key, &value);
+    let part = format!("{path}.new");
+    std::fs::write(&part, new)?;
+    std::fs::rename(part, path)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn one_value_changes() {
+        assert_eq!(with("# note\nstyle = single\nx = 1\n", "style", "joined"), "# note\nx = 1\nstyle = joined\n");
+        assert_eq!(with("", "size", "large"), "size = large\n");
+    }
     #[test]
     fn defaults_and_values() {
         let c = Config::parse("");

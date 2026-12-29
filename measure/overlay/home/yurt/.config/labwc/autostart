@@ -1,5 +1,5 @@
 touch "$XDG_RUNTIME_DIR/desktop-started"
-swaybg -i /usr/share/yurt/wallpaper.png -m fill >/dev/null 2>&1 &
+yurt-shell wallpaper >/dev/null 2>&1 &
 systemctl --user import-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP
 systemctl --user restart yurt-shell
 (sleep 3; busctl --user call org.freedesktop.Notifications /org/freedesktop/Notifications org.freedesktop.Notifications Notify susssasa\{sv\}i "" 0 "" "Measuring memory" "Leave the computer alone for one minute" 0 0 45000

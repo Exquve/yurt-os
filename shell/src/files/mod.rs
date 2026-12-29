@@ -1,0 +1,903 @@
+//! Files: folders, pictures, copying, trash and USB drives.
+use crate::{apps, config::Config, draw::{Color, Photo, Rect, Weight}, icons, lang::Lang, window::{App, CARD, Cx, DARK, Keysym, Ui, Wake}};
+use drives::Drive;
+use ops::Progress;
+use std::{collections::{HashMap, HashSet}, fs, path::{Path, PathBuf}, sync::{Arc, atomic::Ordering::Relaxed, mpsc::{Receiver, Sender, channel}}, time::{Duration, SystemTime}};
+
+mod drives;
+mod ops;
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum Act {
+    Go(PathBuf),
+    Trash,
+    Drive(Drive),
+    Eject(Drive),
+    Back,
+    Forward,
+    Find,
+    NewFolder,
+    Item(usize),
+    Ground,
+    Stop,
+    Menu(Do),
+}
+
+/// What the menu of the right mouse button offers.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Do {
+    Open,
+    Cut,
+    Copy,
+    Paste,
+    Rename,
+    Trash,
+    NewFolder,
+    Hidden,
+    Restore,
+    Erase,
+    Empty,
+}
+
+#[derive(Clone)]
+struct Item {
+    path: PathBuf,
+    name: String,
+    dir: bool,
+    size: u64,
+}
+
+enum News {
+    Photo(PathBuf, Option<Photo>),
+    /// Problem, and what to select
+    Done(Option<String>, Vec<PathBuf>),
+    Mounted(Result<PathBuf, String>),
+}
+
+#[derive(PartialEq, Clone)]
+enum Typing {
+    No,
+    Find,
+    /// A new name for this file
+    Name(PathBuf),
+}
+
+pub struct Files {
+    home: PathBuf,
+    at: PathBuf,
+    trash: bool,
+    back: Vec<PathBuf>,
+    forward: Vec<PathBuf>,
+    items: Vec<Item>,
+    seen_at: Option<SystemTime>,
+    chosen: HashSet<PathBuf>,
+    last: Option<PathBuf>,
+    hidden: bool,
+    typing: Typing,
+    input: String,
+    /// The ending of a name that is being changed
+    tail: String,
+    marked: bool,
+    clip: Option<(bool, Vec<PathBuf>)>,
+    /// Show the button for pasting
+    offer: bool,
+    menu: Option<((f32, f32), Vec<Do>)>,
+    /// Erasing asks once more
+    sure: bool,
+    message: Option<String>,
+    counts: HashMap<PathBuf, usize>,
+    photos: HashMap<PathBuf, Option<Photo>>,
+    want: Option<Sender<PathBuf>>,
+    drives: Vec<Drive>,
+    work: Option<Arc<Progress>>,
+    news: (Sender<News>, Receiver<News>),
+    apps: Option<Vec<(apps::App, String)>>,
+    cols: usize,
+}
+
+const TILE: (f32, f32) = (206.0, 132.0);
+const STEP: (f32, f32) = (226.0, 206.0);
+
+/// Free and full size of the drive a path is on.
+pub fn space(p: &Path) -> Option<(u64, u64)> {
+    let c = std::ffi::CString::new(p.to_str()?).ok()?;
+    // SAFETY: a valid text and a structure on this stack that the call fills in.
+    unsafe {
+        let mut s = std::mem::zeroed::<libc::statvfs>();
+        (libc::statvfs(c.as_ptr(), &mut s) == 0).then(|| (s.f_bavail * s.f_frsize, s.f_blocks * s.f_frsize))
+    }
+}
+
+fn ending(p: &Path) -> String {
+    p.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase()
+}
+
+/// The standard name of a file type, for finding an app that opens it.
+fn mime(end: &str) -> &'static str {
+    match end {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        "pdf" => "application/pdf",
+        "html" | "htm" => "text/html",
+        "mp4" | "m4v" => "video/mp4",
+        "mkv" => "video/x-matroska",
+        "webm" => "video/webm",
+        "avi" => "video/x-msvideo",
+        "mp3" => "audio/mpeg",
+        "ogg" => "audio/ogg",
+        "opus" => "audio/x-opus+ogg",
+        "flac" => "audio/flac",
+        "wav" => "audio/x-wav",
+        "m4a" => "audio/mp4",
+        "zip" => "application/zip",
+        "doc" => "application/msword",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xls" => "application/vnd.ms-excel",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "ppt" => "application/vnd.ms-powerpoint",
+        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "odt" => "application/vnd.oasis.opendocument.text",
+        "ods" => "application/vnd.oasis.opendocument.spreadsheet",
+        "txt" | "md" | "log" | "conf" | "ini" | "csv" | "json" | "xml" | "sh" | "py" | "rs" | "c" | "js" | "css" => "text/plain",
+        _ => "application/octet-stream",
+    }
+}
+
+fn look(i: &Item) -> (&'static str, Color) {
+    match mime(&ending(&i.path)).split('/').next() {
+        _ if i.dir => (icons::FOLDER, Color::ACCENT),
+        Some("image") => (icons::PICTURE, Color(143, 167, 217, 1.0)),
+        Some("audio") => (icons::MUSIC, Color(95, 190, 140, 1.0)),
+        Some("video") => (icons::VIDEO, Color(217, 125, 165, 1.0)),
+        _ => (icons::DOCUMENT, Color::SOFT),
+    }
+}
+
+fn list(dir: &Path, hidden: bool) -> std::io::Result<Vec<Item>> {
+    let mut v: Vec<Item> = fs::read_dir(dir)?
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') && !hidden {
+                return None;
+            }
+            // a link shows what it leads to
+            let m = fs::metadata(e.path()).or_else(|_| e.metadata()).ok()?;
+            Some(Item { path: e.path(), name, dir: m.is_dir(), size: m.len() })
+        })
+        .collect();
+    v.sort_by_cached_key(|i| (!i.dir, natural(&apps::fold(&i.name))));
+    Ok(v)
+}
+
+/// "2" comes before "10".
+fn natural(t: &str) -> String {
+    let (mut out, mut digits) = (String::new(), String::new());
+    for c in t.chars().chain(['\0']) {
+        if c.is_ascii_digit() {
+            digits.push(c);
+            continue;
+        }
+        if !digits.is_empty() {
+            out += &format!("{digits:0>12}");
+            digits.clear();
+        }
+        out.push(c);
+    }
+    out
+}
+
+impl Files {
+    pub fn new(wake: &Wake, _: &Lang, to: Option<PathBuf>) -> Self {
+        let home = PathBuf::from(std::env::var("HOME").unwrap_or("/".into()));
+        let news = channel();
+        let mut f = Files {
+            at: home.clone(), home, trash: false, back: vec![], forward: vec![], items: vec![], seen_at: None, chosen: HashSet::new(), last: None, hidden: false,
+            typing: Typing::No, input: String::new(), tail: String::new(), marked: false, offer: false, clip: None, menu: None, sure: false, message: None, counts: HashMap::new(), photos: HashMap::new(), want: None,
+            drives: drives::list(), work: None, news, apps: None, cols: 4,
+        };
+        f.want = f.painter(wake);
+        // a file opens its folder and is chosen
+        let to = to.and_then(|t| fs::canonicalize(t.to_str().and_then(|t| t.strip_prefix("file://")).map_or(t.clone(), PathBuf::from)).ok());
+        match to {
+            Some(t) if t.is_dir() => f.at = t,
+            Some(t) => {
+                f.at = t.parent().map_or(f.home.clone(), Path::to_path_buf);
+                f.chosen.insert(t);
+            }
+            None => {}
+        }
+        f.read();
+        f
+    }
+
+    /// One worker makes the small pictures, so a folder full of photos never blocks the window.
+    fn painter(&self, wake: &Wake) -> Option<Sender<PathBuf>> {
+        let (tx, rx) = channel::<PathBuf>();
+        let (news, wake) = (self.news.0.clone(), wake.copy()?);
+        std::thread::spawn(move || {
+            for p in rx {
+                let photo = Photo::load(&p, TILE.0 as i32, TILE.1 as i32);
+                // the full picture was large; give that memory back
+                // SAFETY: a plain library call.
+                unsafe { libc::malloc_trim(0) };
+                if news.send(News::Photo(p, photo)).is_err() {
+                    return;
+                }
+                wake.now();
+            }
+        });
+        Some(tx)
+    }
+
+    fn read(&mut self) {
+        if self.trash {
+            self.items = self.trash_dirs().iter().flat_map(|d| list(d, true).unwrap_or_default()).collect();
+            self.seen_at = None;
+        } else {
+            self.seen_at = fs::metadata(&self.at).and_then(|m| m.modified()).ok();
+            match list(&self.at, self.hidden) {
+                Ok(v) => self.items = v,
+                Err(e) => {
+                    self.items.clear();
+                    self.message = Some(e.to_string());
+                }
+            }
+        }
+        self.counts.clear();
+        let there: HashSet<&PathBuf> = self.items.iter().map(|i| &i.path).collect();
+        self.chosen.retain(|c| there.contains(c));
+        if self.photos.len() > 400 {
+            self.photos.clear();
+        }
+    }
+
+    fn trash_dirs(&self) -> Vec<PathBuf> {
+        // SAFETY: a plain system call.
+        let own = format!(".Trash-{}", unsafe { libc::getuid() });
+        std::iter::once(ops::home_trash()).chain(self.drives.iter().filter_map(|d| Some(d.at.as_ref()?.join(&own)))).map(|t| t.join("files")).collect()
+    }
+
+    fn go(&mut self, to: PathBuf, cx: &mut Cx) {
+        if !self.trash {
+            self.back.push(self.at.clone());
+        }
+        self.forward.clear();
+        self.enter(to, cx);
+    }
+
+    fn enter(&mut self, to: PathBuf, cx: &mut Cx) {
+        // the usual folders appear when they are first needed
+        if to.parent() == Some(&self.home) && !to.exists() && PLACES.iter().any(|p| to.ends_with(p.0)) {
+            let _ = fs::create_dir(&to);
+        }
+        self.at = to;
+        self.trash = false;
+        self.settle(cx);
+    }
+
+    fn settle(&mut self, cx: &mut Cx) {
+        *cx.scroll = 0.0;
+        self.typing = Typing::No;
+        self.input.clear();
+        self.chosen.clear();
+        self.last = None;
+        self.read();
+    }
+
+    /// What is shown: everything, or what fits the typed text.
+    fn shown(&self) -> Vec<usize> {
+        let t = if self.typing == Typing::Find { apps::fold(self.input.trim()) } else { String::new() };
+        (0..self.items.len()).filter(|i| t.is_empty() || apps::fold(&self.items[*i].name).contains(&t)).collect()
+    }
+
+    fn open(&mut self, i: usize, cx: &mut Cx) {
+        let Some(it) = self.items.get(i).cloned() else { return };
+        if self.trash {
+            return;
+        }
+        if it.dir {
+            return self.go(it.path, cx);
+        }
+        let kind = mime(&ending(&it.path));
+        let all = self.apps.get_or_insert_with(|| apps::with_types(&Config::load().language));
+        let opens = |k: &str| all.iter().find(|a| a.1.split(';').any(|m| m == k)).map(|a| a.0.exec.clone());
+        let any_text = kind.starts_with("text/").then(|| opens("text/plain")).flatten();
+        match opens(kind).or(any_text) {
+            Some(mut e) => {
+                e.push(it.path.to_string_lossy().into_owned());
+                apps::start(&e);
+            }
+            None => self.message = Some(cx.lang.t("No installed app opens this file").into()),
+        }
+    }
+
+    /// Runs file work beside the window, one after another.
+    fn work(&mut self, cx: &Cx, f: impl FnOnce(&Progress) -> (Vec<PathBuf>, Option<std::io::Error>) + Send + 'static) {
+        let (tx, Some(wake)) = (self.news.0.clone(), cx.wake.copy()) else { return };
+        let p = Arc::new(Progress::default());
+        self.work = Some(p.clone());
+        let (full, busy) = (cx.lang.t("The drive is full").to_string(), cx.lang.t("That did not work: {n}").to_string());
+        std::thread::spawn(move || {
+            let (made, e) = f(&p);
+            let e = e.filter(|e| e.kind() != std::io::ErrorKind::Interrupted);
+            let _ = tx.send(News::Done(e.map(|e| if e.kind() == std::io::ErrorKind::StorageFull { full } else { busy.replace("{n}", &e.to_string()) }), made));
+            wake.now();
+        });
+    }
+
+    /// One after another; the first problem ends it, and what is done stays.
+    fn each(list: Vec<PathBuf>, mut f: impl FnMut(&Path) -> std::io::Result<Option<PathBuf>>) -> (Vec<PathBuf>, Option<std::io::Error>) {
+        let mut made = vec![];
+        for p in list {
+            match f(&p) {
+                Ok(m) => made.extend(m),
+                Err(e) => return (made, Some(e)),
+            }
+        }
+        (made, None)
+    }
+
+    fn chosen(&self) -> Vec<PathBuf> {
+        self.items.iter().filter(|i| self.chosen.contains(&i.path)).map(|i| i.path.clone()).collect()
+    }
+
+    fn run(&mut self, d: Do, cx: &mut Cx) {
+        let mine = self.chosen();
+        let free = self.work.is_none();
+        match d {
+            Do::Open => {
+                if let Some(i) = self.items.iter().position(|i| self.chosen.contains(&i.path)) {
+                    self.open(i, cx);
+                }
+            }
+            Do::Cut | Do::Copy if !mine.is_empty() && !self.trash => (self.clip, self.offer) = (Some((d == Do::Cut, mine)), true),
+            Do::Paste if free && !self.trash => {
+                let Some((cut, list)) = self.clip.clone() else { return };
+                self.offer = false;
+                if cut {
+                    self.clip = None;
+                }
+                let to = self.at.clone();
+                self.work(cx, move |p| {
+                    p.all.store(list.iter().map(|l| ops::weigh(l, &p.stop)).sum(), Relaxed);
+                    Self::each(list, |f| ops::bring(f, &to, cut, p).map(Some))
+                });
+            }
+            Do::Rename => {
+                if let [one] = &mine[..] {
+                    self.input = one.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                    // the ending stays unless the user goes there
+                    let dot = self.input.rfind('.').filter(|d| *d > 0 && !one.is_dir()).unwrap_or(self.input.len());
+                    self.tail = self.input.split_off(dot);
+                    self.marked = true;
+                    self.typing = Typing::Name(one.clone());
+                }
+            }
+            Do::NewFolder if !self.trash => match ops::new_folder(&self.at, cx.lang.t("New folder")) {
+                Ok(p) => {
+                    self.read();
+                    self.chosen = HashSet::from([p]);
+                    self.run(Do::Rename, cx);
+                }
+                Err(e) => self.message = Some(e.to_string()),
+            },
+            Do::Trash if free && !mine.is_empty() && !self.trash => self.work(cx, move |_| Self::each(mine, |f| ops::trash(f).map(|_| None))),
+            Do::Restore if free && self.trash => self.work(cx, move |_| Self::each(mine, |f| ops::restore(f).map(|_| None))),
+            Do::Erase | Do::Empty if free && self.trash => {
+                if !self.sure {
+                    self.sure = true;
+                    self.message = Some(cx.lang.t("This cannot be undone. Choose it again to delete for good").into());
+                    return;
+                }
+                (self.sure, self.message) = (false, None);
+                let list = if d == Do::Empty { self.items.iter().map(|i| i.path.clone()).collect() } else { mine };
+                self.work(cx, move |_| Self::each(list, |f| ops::erase(f).map(|_| None)));
+            }
+            Do::Hidden => {
+                self.hidden = !self.hidden;
+                self.read();
+            }
+            _ => {}
+        }
+        if !matches!(d, Do::Erase | Do::Empty) {
+            self.sure = false;
+        }
+    }
+
+    fn choose(&mut self, i: usize, cx: &Cx) {
+        let Some(p) = self.items.get(i).map(|i| i.path.clone()) else { return };
+        if cx.shift
+            && let Some(from) = self.last.as_ref().and_then(|l| self.items.iter().position(|x| x.path == *l))
+        {
+            let range = from.min(i)..=from.max(i);
+            self.chosen = self.shown().into_iter().filter(|x| range.contains(x)).map(|x| self.items[x].path.clone()).collect();
+            return;
+        }
+        if cx.ctrl {
+            if !self.chosen.remove(&p) {
+                self.chosen.insert(p.clone());
+            }
+        } else {
+            self.chosen = HashSet::from([p.clone()]);
+        }
+        self.last = Some(p);
+    }
+
+    /// Ends typing a name and gives it to the file.
+    fn named(&mut self, cx: &Cx) {
+        let Typing::Name(p) = std::mem::replace(&mut self.typing, Typing::No) else { return };
+        match ops::rename(&p, &(std::mem::take(&mut self.input) + &std::mem::take(&mut self.tail))) {
+            Ok(new) => {
+                self.read();
+                self.chosen = HashSet::from([new.clone()]);
+                self.last = Some(new);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => self.message = Some(cx.lang.t("Something here already has this name").into()),
+            Err(e) => self.message = Some(cx.lang.tn("That did not work: {n}", e)),
+        }
+        self.input.clear();
+    }
+
+    fn side(&mut self, ui: &mut Ui<Act>) {
+        let l = ui.lang;
+        let mut y = 24.0;
+        let mut row = |ui: &mut Ui<Act>, icon, name: &str, on: bool, a: Act, eject: Option<Act>| {
+            let r = Rect::new(14.0, y, 202.0, 44.0);
+            let over = ui.hit(r, a);
+            if on || over {
+                ui.round(r, 22.0, Color::TEXT.alpha(if on { 0.13 } else { 0.06 }));
+            }
+            ui.icon(icon, 20.0, 28.0, y + 12.0, if on { Color::ACCENT } else { Color::SOFT });
+            let name = ui.fit(name, Weight::Semi, 16.0, if eject.is_some() { 112.0 } else { 140.0 });
+            ui.text(&name, if on { Weight::Semi } else { Weight::Medium }, 16.0, 60.0, y + 22.0, Color::TEXT);
+            if let Some(e) = eject {
+                let b = Rect::new(178.0, y + 6.0, 32.0, 32.0);
+                if ui.hit(b, e) {
+                    ui.round(b, 16.0, Color::PALE);
+                }
+                ui.icon(icons::EJECT, 16.0, b.x + 8.0, b.y + 8.0, Color::SOFT);
+            }
+            y += 46.0;
+        };
+        let at = |p: &Path| !self.trash && self.at == p;
+        row(ui, icons::HOME, l.t("Home"), at(&self.home), Act::Go(self.home.clone()), None);
+        for (dir, icon) in PLACES {
+            let p = self.home.join(dir);
+            row(ui, icon, l.t(dir), at(&p), Act::Go(p.clone()), None);
+        }
+        row(ui, icons::TRASH, l.t("Trash"), self.trash, Act::Trash, None);
+        for d in &self.drives {
+            let on = !self.trash && d.at.as_ref().is_some_and(|p| self.at.starts_with(p));
+            row(ui, icons::USB, &d.name, on, Act::Drive(d.clone()), d.at.is_some().then(|| Act::Eject(d.clone())));
+        }
+    }
+
+    fn item(&mut self, ui: &mut Ui<Act>, i: usize, x: f32, y: f32) {
+        let it = &self.items[i];
+        let r = Rect::new(x, y, TILE.0, TILE.1);
+        let on = self.chosen.contains(&it.path);
+        let cut = self.clip.as_ref().is_some_and(|c| c.0 && c.1.contains(&it.path));
+        let over = ui.hit(Rect { h: 192.0, ..r }, Act::Item(i));
+        if on || over {
+            ui.round(Rect::new(x - 6.0, y - 6.0, TILE.0 + 12.0, 204.0), 24.0, if on { Color::ACCENT.alpha(0.28) } else { Color::TEXT.alpha(0.06) });
+        }
+        ui.cv.alpha = if cut { 0.45 } else { 1.0 };
+        let picture = matches!(ending(&it.path).as_str(), "png" | "jpg" | "jpeg") && !it.dir;
+        if picture
+            && !self.photos.contains_key(&it.path)
+            && let Some(w) = &self.want
+        {
+            self.photos.insert(it.path.clone(), None);
+            let _ = w.send(it.path.clone());
+        }
+        if let Some(Some(p)) = self.photos.get(&it.path) {
+            ui.photo(p, r, 20.0);
+        } else {
+            let (icon, c) = look(it);
+            ui.round(r, 20.0, CARD);
+            ui.icon(icon, 46.0, x + 80.0, y + 43.0, c);
+        }
+        let l = ui.lang;
+        if self.typing == Typing::Name(it.path.clone()) {
+            ui.field_with(Rect::new(x - 4.0, y + 138.0, TILE.0 + 8.0, 40.0), None, &self.input, "", &self.tail, self.marked);
+        } else {
+            let name = ui.fit(&it.name, Weight::Semi, 16.0, TILE.0 - 12.0);
+            ui.text(&name, Weight::Semi, 16.0, x + 6.0, y + 152.0, Color::TEXT);
+            let note = if it.dir {
+                let n = *self.counts.entry(it.path.clone()).or_insert_with(|| fs::read_dir(&it.path).map_or(0, |d| d.flatten().filter(|e| !e.file_name().as_encoded_bytes().starts_with(b".")).count()));
+                match n {
+                    0 => l.t("Empty").to_string(),
+                    1 => l.t("1 file").to_string(),
+                    n => l.tn("{n} files", n),
+                }
+            } else {
+                l.size(it.size)
+            };
+            ui.text(&note, Weight::Regular, 14.0, x + 6.0, y + 174.0, Color::SOFT);
+        }
+        ui.cv.alpha = 1.0;
+    }
+
+    fn menu(&self, ui: &mut Ui<Act>) {
+        let Some(((x, y), all)) = &self.menu else { return };
+        let l = ui.lang;
+        let h = all.len() as f32 * 40.0 + 16.0;
+        let r = Rect::new((x / ui.s).min(ui.w - 262.0), (y / ui.s).min(ui.h - h - 10.0).max(10.0), 250.0, h);
+        // a click beside the menu only closes it
+        ui.hit(Rect::new(0.0, 0.0, ui.w, ui.h), Act::Ground);
+        ui.round(Rect::new(r.x - 1.0, r.y - 1.0, r.w + 2.0, r.h + 2.0), 21.0, Color::EDGE);
+        ui.round(r, 20.0, Color(24, 42, 47, 1.0));
+        for (i, d) in all.iter().enumerate() {
+            let b = Rect::new(r.x + 8.0, r.y + 8.0 + i as f32 * 40.0, r.w - 16.0, 40.0);
+            if ui.hit(b, Act::Menu(*d)) {
+                ui.round(b, 14.0, Color::TEXT.alpha(0.1));
+            }
+            let (t, keys) = match d {
+                Do::Open => (l.t("Open"), "Enter"),
+                Do::Cut => (l.t("Cut"), "Ctrl+X"),
+                Do::Copy => (l.t("Copy"), "Ctrl+C"),
+                Do::Paste => (l.t("Paste"), "Ctrl+V"),
+                Do::Rename => (l.t("Rename"), "F2"),
+                Do::Trash => (l.t("Move to trash"), "Del"),
+                Do::NewFolder => (l.t("New folder"), ""),
+                Do::Hidden if self.hidden => (l.t("Leave out hidden files"), "Ctrl+H"),
+                Do::Hidden => (l.t("Show hidden files"), "Ctrl+H"),
+                Do::Restore => (l.t("Put back"), ""),
+                Do::Erase => (l.t("Delete for good"), ""),
+                Do::Empty => (l.t("Empty the trash"), ""),
+            };
+            let c = if matches!(d, Do::Erase | Do::Empty) { Color::ACCENT } else { Color::TEXT };
+            ui.text(t, Weight::Medium, 16.0, b.x + 14.0, b.y + 20.0, c);
+            ui.right(keys, Weight::Regular, 13.0, b.x + b.w - 12.0, b.y + 20.0, Color::SOFT);
+        }
+    }
+}
+
+const PLACES: [(&str, &str); 5] = [("Downloads", icons::DOWNLOAD), ("Documents", icons::DOCUMENT), ("Pictures", icons::PICTURE), ("Music", icons::MUSIC), ("Videos", icons::VIDEO)];
+
+impl App for Files {
+    type Act = Act;
+    const ID: &'static str = "yurt-files";
+    const SIZE: (f32, f32) = (1180.0, 720.0);
+    fn title(&self) -> &'static str {
+        "Files"
+    }
+    fn every(&self) -> Option<Duration> {
+        Some(Duration::from_millis(if self.work.is_some() { 200 } else { 2000 }))
+    }
+    fn tick(&mut self, _: &mut Cx) -> bool {
+        let now = drives::list();
+        let mut news = self.work.is_some() || now != self.drives;
+        self.drives = now;
+        // a drive that was pulled out, or a folder another program deleted
+        while !self.trash && !self.at.is_dir() && self.at.pop() {
+            news = true;
+        }
+        let changed = if self.trash { self.trash_dirs().iter().map(|d| fs::read_dir(d).map_or(0, Iterator::count)).sum::<usize>() != self.items.len() } else { fs::metadata(&self.at).and_then(|m| m.modified()).ok() != self.seen_at };
+        if changed && !matches!(self.typing, Typing::Name(_)) {
+            self.read();
+            news = true;
+        }
+        news
+    }
+    fn woke(&mut self, cx: &mut Cx) {
+        while let Ok(n) = self.news.1.try_recv() {
+            match n {
+                News::Photo(p, photo) => drop(self.photos.insert(p, photo)),
+                News::Done(e, made) => {
+                    self.work = None;
+                    self.message = e;
+                    self.read();
+                    if !made.is_empty() {
+                        self.chosen = made.into_iter().collect();
+                    }
+                }
+                News::Mounted(Ok(p)) => {
+                    self.drives = drives::list();
+                    if p != Path::new("") {
+                        self.go(p, cx);
+                    }
+                }
+                News::Mounted(Err(e)) => {
+                    eprintln!("yurt-shell: {e}");
+                    self.message = Some(cx.lang.t("The drive is still in use or cannot be opened").into());
+                }
+            }
+        }
+    }
+
+    fn draw(&mut self, ui: &mut Ui<Act>) {
+        let l = ui.lang;
+        ui.clip(Some(Rect::new(0.0, 0.0, 230.0, ui.h)));
+        ui.round(Rect::new(1.0, 1.0, 270.0, ui.h - 2.0), 27.0, Color::TEXT.alpha(0.04));
+        self.side(ui);
+        ui.clip(None);
+        let (x, mid) = (258.0, 40.0);
+        let right = ui.window_buttons(mid);
+        for (i, (icon, a, on)) in [(icons::BACK, Act::Back, !self.back.is_empty() || self.trash), (icons::FORWARD, Act::Forward, !self.forward.is_empty())].into_iter().enumerate() {
+            let b = Rect::new(x - 8.0 + i as f32 * 38.0, mid - 18.0, 36.0, 36.0);
+            if on && ui.hit(b, a) {
+                ui.round(b, 18.0, Color::PALE);
+            }
+            ui.icon(icon, 20.0, b.x + 8.0, b.y + 8.0, if on { Color::TEXT } else { Color::PALE });
+        }
+        let find = Rect::new(right - 36.0, mid - 18.0, 36.0, 36.0);
+        let add = Rect::new(right - 78.0, mid - 18.0, 36.0, 36.0);
+        if ui.hit(find, Act::Find) {
+            ui.round(find, 18.0, Color::PALE);
+        }
+        ui.icon(icons::SEARCH, 18.0, find.x + 9.0, find.y + 9.0, if self.typing == Typing::Find { Color::ACCENT } else { Color::TEXT });
+        if !self.trash {
+            if ui.hit(add, Act::NewFolder) {
+                ui.round(add, 18.0, Color::PALE);
+            }
+            ui.icon(icons::PLUS, 18.0, add.x + 9.0, add.y + 9.0, Color::TEXT);
+        }
+        let room = add.x - x - 96.0;
+        if self.typing == Typing::Find {
+            ui.field(Rect::new(x + 78.0, mid - 20.0, room, 40.0), Some(icons::SEARCH), &self.input, l.t("Search in this folder"));
+        } else {
+            let place = PLACES.iter().find(|p| self.at == self.home.join(p.0));
+            let own = self.at.file_name().map_or("/".into(), |n| n.to_string_lossy().into_owned());
+            let title = match place {
+                _ if self.trash => l.t("Trash"),
+                Some(p) => l.t(p.0),
+                None if self.at == self.home => l.t("Home"),
+                None => &own,
+            };
+            let t = ui.fit(title, Weight::Semi, 21.0, room);
+            ui.text(&t, Weight::Semi, 21.0, x + 80.0, mid, Color::TEXT);
+        }
+
+        let (top, low) = (80.0, if self.message.is_some() || self.work.is_some() { 64.0 } else { 0.0 });
+        let view = Rect::new(236.0, top, ui.w - 240.0, ui.h - top - 14.0 - low);
+        ui.clip(Some(view));
+        ui.hit(view, Act::Ground);
+        let shown = self.shown();
+        self.cols = (((ui.w - x - 20.0 + STEP.0 - TILE.0) / STEP.0).floor() as usize).max(1);
+        let from = top + 10.0 - ui.scroll / ui.s;
+        for (n, i) in shown.iter().enumerate() {
+            let y = from + (n / self.cols) as f32 * STEP.1;
+            if y + STEP.1 > top && y < top + view.h {
+                self.item(ui, *i, x + (n % self.cols) as f32 * STEP.0, y);
+            }
+        }
+        if shown.is_empty() {
+            let t = if self.trash { l.t("The trash is empty") } else if self.input.is_empty() { l.t("This folder is empty") } else { l.t("Nothing found") };
+            ui.centre(t, Weight::Medium, 18.0, view, Color::SOFT);
+        }
+        ui.clip(None);
+        ui.deepest = (shown.len().div_ceil(self.cols) as f32 * STEP.1 + 14.0 - view.h) * ui.s;
+
+        if low > 0.0 {
+            let r = Rect::new(x, ui.h - 62.0, ui.w - x - 24.0, 48.0);
+            ui.round(r, 24.0, CARD);
+            let m = r.y + 24.0;
+            if let Some(p) = &self.work {
+                let (done, all) = (p.done.load(Relaxed), p.all.load(Relaxed));
+                let t = if all == 0 { l.t("Working…").to_string() } else { format!("{} / {}", l.size(done.min(all)), l.size(all)) };
+                let w = ui.text(&t, Weight::Medium, 15.0, r.x + 20.0, m, Color::TEXT);
+                let bar = Rect::new(r.x + w + 40.0, m - 4.0, r.w - w - 170.0, 8.0);
+                ui.round(bar, 4.0, Color::PALE);
+                if all > 0 {
+                    ui.round(Rect { w: (bar.w * (done as f32 / all as f32).min(1.0)).max(8.0), ..bar }, 4.0, Color::ACCENT);
+                }
+                ui.button(l.t("Stop"), Rect::new(r.x + r.w - 108.0, m - 17.0, 100.0, 34.0), Act::Stop);
+            } else if let Some(t) = &self.message {
+                let t = ui.fit(t, Weight::Medium, 15.0, r.w - 40.0);
+                ui.text(&t, Weight::Medium, 15.0, r.x + 20.0, m, Color::ACCENT);
+            }
+        }
+        if let (true, Some(c)) = (low == 0.0 && self.offer && !self.trash, &self.clip) {
+            // what is held for pasting
+            let t = l.tn("Paste {n}", c.1.len());
+            let w = ui.width(&t, Weight::Semi, 15.0) + 40.0;
+            let r = Rect::new(ui.w - w - 24.0, ui.h - 58.0, w, 40.0);
+            ui.hit(r, Act::Menu(Do::Paste));
+            ui.round(r, 20.0, Color::ACCENT);
+            ui.centre(&t, Weight::Semi, 15.0, r, DARK);
+        }
+        self.menu(ui);
+    }
+
+    fn act(&mut self, a: Act, cx: &mut Cx) {
+        if matches!(self.typing, Typing::Name(_)) {
+            self.named(cx);
+        } else if !matches!(a, Act::Menu(_)) {
+            self.message = None;
+            self.sure = false;
+        }
+        let menu = self.menu.take().is_some();
+        match a {
+            Act::Go(p) => self.go(p, cx),
+            Act::Trash => {
+                if !self.trash {
+                    self.back.push(self.at.clone());
+                }
+                self.trash = true;
+                self.settle(cx);
+            }
+            Act::Drive(d) => match d.at {
+                Some(p) => self.go(p, cx),
+                None => self.beside(cx, move || News::Mounted(drives::open(&d.dev))),
+            },
+            Act::Eject(d) => {
+                if d.at.as_ref().is_some_and(|p| self.at.starts_with(p)) {
+                    self.go(self.home.clone(), cx);
+                }
+                self.beside(cx, move || News::Mounted(drives::eject(&d).map(|_| PathBuf::new())));
+            }
+            Act::Back => {
+                if let Some(p) = self.back.pop() {
+                    if !self.trash {
+                        self.forward.push(self.at.clone());
+                    }
+                    self.enter(p, cx);
+                }
+            }
+            Act::Forward => {
+                if let Some(p) = self.forward.pop() {
+                    self.back.push(self.at.clone());
+                    self.enter(p, cx);
+                }
+            }
+            Act::Find => {
+                self.typing = if self.typing == Typing::Find { Typing::No } else { Typing::Find };
+                self.input.clear();
+                *cx.scroll = 0.0;
+            }
+            Act::NewFolder => self.run(Do::NewFolder, cx),
+            Act::Item(i) => self.choose(i, cx),
+            Act::Ground if menu => {}
+            Act::Ground => self.chosen.clear(),
+            Act::Stop => {
+                if let Some(p) = &self.work {
+                    p.stop.store(true, Relaxed);
+                }
+            }
+            Act::Menu(d) => self.run(d, cx),
+        }
+    }
+
+    fn double(&mut self, a: Act, cx: &mut Cx) {
+        match a {
+            Act::Item(i) if !cx.ctrl && !cx.shift => self.open(i, cx),
+            // two quick clicks on the same button are two clicks
+            Act::Menu(Do::Erase | Do::Empty) => {}
+            a => self.act(a, cx),
+        }
+    }
+
+    fn right(&mut self, a: Option<Act>, cx: &mut Cx) {
+        self.menu = None;
+        self.sure = false;
+        if let Some(Act::Item(i)) = a
+            && let Some(it) = self.items.get(i)
+            && !self.chosen.contains(&it.path)
+        {
+            self.chosen = HashSet::from([it.path.clone()]);
+        }
+        let on_item = matches!(a, Some(Act::Item(_)));
+        let mut v = match (self.trash, on_item) {
+            (true, true) => vec![Do::Restore, Do::Erase],
+            (true, false) if !self.items.is_empty() => vec![Do::Empty],
+            (true, false) => return,
+            (false, true) => vec![Do::Open, Do::Cut, Do::Copy, Do::Rename, Do::Trash],
+            (false, false) => vec![Do::NewFolder, Do::Paste, Do::Hidden],
+        };
+        v.retain(|d| match d {
+            Do::Paste => self.clip.is_some(),
+            Do::Rename | Do::Open => self.chosen.len() == 1,
+            _ => true,
+        });
+        self.menu = Some((cx.mouse, v));
+    }
+
+    fn key(&mut self, k: Keysym, text: &str, ctrl: bool, cx: &mut Cx) {
+        if self.menu.take().is_some() && k == Keysym::Escape {
+            return;
+        }
+        if self.typing != Typing::No && !ctrl {
+            let marked = std::mem::take(&mut self.marked);
+            match k {
+                Keysym::Escape => (self.typing, self.input) = (Typing::No, String::new()),
+                Keysym::Return | Keysym::KP_Enter if self.typing != Typing::Find => self.named(cx),
+                Keysym::Return | Keysym::KP_Enter => {
+                    if let Some(i) = self.shown().first() {
+                        self.open(*i, cx);
+                    }
+                }
+                Keysym::BackSpace if marked => self.input.clear(),
+                Keysym::BackSpace => drop(self.input.pop()),
+                Keysym::Right | Keysym::End => self.input += &std::mem::take(&mut self.tail),
+                _ => {
+                    if marked && text.chars().any(|c| !c.is_control()) {
+                        self.input.clear();
+                    }
+                    // the kernel allows 255 bytes in a name
+                    for c in text.chars().filter(|c| !c.is_control()) {
+                        if self.input.len() + self.tail.len() + c.len_utf8() <= 255 {
+                            self.input.push(c);
+                        }
+                    }
+                }
+            }
+            return;
+        }
+        self.message = None;
+        match k {
+            Keysym::x if ctrl => self.run(Do::Cut, cx),
+            Keysym::c if ctrl => self.run(Do::Copy, cx),
+            Keysym::v if ctrl => self.run(Do::Paste, cx),
+            Keysym::h if ctrl => self.run(Do::Hidden, cx),
+            Keysym::f if ctrl => self.act(Act::Find, cx),
+            Keysym::a if ctrl => self.chosen = self.shown().into_iter().map(|i| self.items[i].path.clone()).collect(),
+            Keysym::F2 => self.run(Do::Rename, cx),
+            Keysym::Delete if !self.trash => self.run(Do::Trash, cx),
+            Keysym::Return | Keysym::KP_Enter => self.run(Do::Open, cx),
+            Keysym::Escape => {
+                self.chosen.clear();
+                (self.clip, self.offer) = (None, false);
+            }
+            Keysym::BackSpace if !self.trash => {
+                if let Some(p) = self.at.parent().map(Path::to_path_buf) {
+                    self.go(p, cx);
+                }
+            }
+            Keysym::Left | Keysym::Right | Keysym::Up | Keysym::Down => {
+                let shown = self.shown();
+                let now = self.last.as_ref().and_then(|l| shown.iter().position(|i| self.items[*i].path == *l));
+                let to = match (now, k) {
+                    (None, _) => 0,
+                    (Some(n), Keysym::Left) => n.saturating_sub(1),
+                    (Some(n), Keysym::Right) => n + 1,
+                    (Some(n), Keysym::Up) => n.checked_sub(self.cols).unwrap_or(n),
+                    (Some(n), _) => n + self.cols,
+                }
+                .min(shown.len().saturating_sub(1));
+                if let Some(i) = shown.get(to) {
+                    self.last = Some(self.items[*i].path.clone());
+                    self.chosen = self.last.iter().cloned().collect();
+                    let row = (to / self.cols) as f32 * STEP.1 * cx.scale;
+                    *cx.scroll = cx.scroll.clamp((row + (STEP.1 + 14.0) * cx.scale - cx.height + 94.0 * cx.scale).max(0.0).min(row), row);
+                }
+            }
+            // typing searches, as in the menu
+            _ if !ctrl && text.chars().any(|c| !c.is_control()) => {
+                self.typing = Typing::Find;
+                self.input = text.into();
+                *cx.scroll = 0.0;
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Files {
+    fn beside(&self, cx: &Cx, f: impl FnOnce() -> News + Send + 'static) {
+        let (tx, Some(wake)) = (self.news.0.clone(), cx.wake.copy()) else { return };
+        std::thread::spawn(move || {
+            let _ = tx.send(f());
+            wake.now();
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn order_and_types() {
+        let mut v = ["b10", "a", "b2", "Çay", "d"].map(|n| natural(&apps::fold(n)));
+        v.sort();
+        assert_eq!(v.iter().map(|x| x.trim_end_matches('\0').chars().next().unwrap()).collect::<String>(), "abbcd");
+        assert!(natural("b2") < natural("b10"));
+        assert_eq!((mime(&ending(Path::new("/x/A.JPG"))), mime(&ending(Path::new("/x/none")))), ("image/jpeg", "application/octet-stream"));
+        let (free, all) = space(Path::new("/")).unwrap();
+        assert!(free <= all && all > 0);
+    }
+}

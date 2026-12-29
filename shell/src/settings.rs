@@ -1,0 +1,524 @@
+//! Settings. Every change is saved at once and the desktop follows.
+use crate::{
+    config::{self, Config, Style, WALLPAPER}, control, draw::{Color, Photo, Rect, Weight}, icons, lang::{LANG_DIR, Lang},
+    system, window::{App, CARD, Cx, Keysym, Ui, Wake, reload},
+};
+use std::{fs, path::PathBuf, process::{Command, Stdio}, sync::mpsc::{Receiver, channel}, time::{Duration, Instant}};
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Page {
+    Look,
+    Screen,
+    Sound,
+    Internet,
+    Notes,
+    Language,
+    Time,
+    About,
+}
+
+#[derive(Clone, PartialEq)]
+pub enum Act {
+    Go(Page),
+    Set(&'static str, &'static str),
+    Indicator(&'static str),
+    Wallpaper(String),
+    Light,
+    Volume,
+    Mute,
+    Output(u32),
+    Language(String),
+    Zone(String),
+    Networks,
+}
+
+struct Output {
+    id: u32,
+    name: String,
+    on: bool,
+}
+
+enum News {
+    Photo(String, Option<Photo>),
+    Sound(Option<(u32, bool)>, Vec<Output>),
+    Zone(bool),
+}
+
+pub struct Settings {
+    page: Page,
+    config: Config,
+    pictures: Vec<(String, Option<Photo>)>,
+    asked: bool,
+    volume: Option<(u32, bool)>,
+    outputs: Vec<Output>,
+    light: Option<u32>,
+    languages: Vec<(String, String)>,
+    zones: Vec<String>,
+    zone: String,
+    input: String,
+    failed: bool,
+    next_set: Instant,
+    pending: Option<(bool, u32)>,
+    about: Vec<(&'static str, String)>,
+    news: (std::sync::mpsc::Sender<News>, Receiver<News>),
+}
+
+const COLOURS: [&str; 4] = ["#0f1e22", "#1f3f4a", "#2b2440", "#26302b"];
+
+fn read(p: &str) -> String {
+    fs::read_to_string(p).unwrap_or_default().trim().to_string()
+}
+
+fn output(c: &str, a: &[&str]) -> String {
+    Command::new(c).args(a).stderr(Stdio::null()).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default()
+}
+
+/// The "Sinks:" part of `wpctl status`: number, name, and whether it is the one in use.
+fn sinks(text: &str) -> Vec<Output> {
+    let audio = text.split("\nVideo").next().unwrap_or_default();
+    audio
+        .lines()
+        .skip_while(|l| !l.trim_end().ends_with("Sinks:"))
+        .skip(1)
+        .map_while(|l| {
+            let l = l.trim_start_matches(['│', ' ', '├', '─', '└']);
+            let (on, l) = l.strip_prefix('*').map_or((false, l), |r| (true, r.trim_start()));
+            let (id, rest) = l.split_once(". ")?;
+            Some(Output { id: id.parse().ok()?, name: rest.split(" [vol:").next()?.trim().into(), on })
+        })
+        .collect()
+}
+
+/// Time zones people use, as "Europe/Istanbul".
+fn zones() -> Vec<String> {
+    let mut v: Vec<String> = ["zone1970.tab", "zone.tab"]
+        .iter()
+        .map(|f| read(&format!("/usr/share/zoneinfo/{f}")))
+        .find(|t| !t.is_empty())
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .filter_map(|l| l.split('\t').nth(2).map(String::from))
+        .collect();
+    v.push("UTC".into());
+    v.sort();
+    v
+}
+
+fn about() -> Vec<(&'static str, String)> {
+    let dmi = |f: &str| read(&format!("/sys/class/dmi/id/{f}"));
+    let cpu = read("/proc/cpuinfo").lines().find_map(|l| l.strip_prefix("model name").map(|r| r.trim_start_matches([' ', '\t', ':']).to_string())).unwrap_or_default();
+    let ram = read("/proc/meminfo").lines().find_map(|l| l.strip_prefix("MemTotal:")?.split_whitespace().next()?.parse::<u64>().ok()).unwrap_or(0) * 1024;
+    let (free, all) = crate::files::space(std::path::Path::new("/")).unwrap_or((0, 0));
+    let l = Lang::load_apps(&Config::load().language);
+    vec![
+        ("Version", format!("Yurt OS {}", env!("CARGO_PKG_VERSION"))),
+        ("Computer", format!("{} {}", dmi("sys_vendor"), dmi("product_name")).trim().to_string()),
+        ("Processor", cpu.replace("(R)", "").replace("(TM)", "")),
+        ("RAM", l.size(ram)),
+        ("Disk", l.tn("{n} free", l.size(free)) + " / " + &l.size(all)),
+        ("Linux", read("/proc/sys/kernel/osrelease")),
+        ("Licence", "GPL-3.0, github.com/Exquve/yurt-os".into()),
+    ]
+}
+
+impl Settings {
+    pub fn new(_: &Wake, _: &Lang) -> Self {
+        let mut languages = vec![("en".to_string(), "English".to_string())];
+        for e in fs::read_dir(LANG_DIR).into_iter().flatten().flatten() {
+            let f = e.file_name().to_string_lossy().into_owned();
+            if let Some(code) = f.strip_suffix(".conf").filter(|c| !c.contains('-')) {
+                let t = fs::read_to_string(e.path()).unwrap_or_default();
+                let name = config::pairs(&t).find(|p| p.0 == "name").map_or(code, |p| p.1).to_string();
+                languages.push((code.into(), name));
+            }
+        }
+        languages.sort();
+        Settings {
+            page: Page::Look, config: Config::load(), pictures: vec![], asked: false, volume: None, outputs: vec![], light: None, languages,
+            zones: vec![], zone: String::new(), input: String::new(), failed: false, next_set: Instant::now(), pending: None, about: vec![], news: channel(),
+        }
+    }
+
+    /// Work that may take a moment happens beside the window.
+    fn beside(&self, cx: &Cx, f: impl FnOnce() -> News + Send + 'static) {
+        let (tx, Some(wake)) = (self.news.0.clone(), cx.wake.copy()) else { return };
+        std::thread::spawn(move || {
+            let _ = tx.send(f());
+            wake.now();
+        });
+    }
+
+    fn sound(&self, cx: &Cx) {
+        self.beside(cx, || News::Sound(control::parse_volume(&output("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"])), sinks(&output("wpctl", &["status"]))));
+    }
+
+    fn open(&mut self, p: Page, cx: &mut Cx) {
+        self.page = p;
+        self.config = Config::load(); // the panels can change it too
+        *cx.scroll = 0.0;
+        self.failed = false;
+        self.input.clear();
+        match p {
+            Page::Look => {}
+            Page::Screen => self.light = system::light("/sys").map(|l| (l.1 as f32 * 100.0 / l.2 as f32).round() as u32),
+            Page::Sound => self.sound(cx),
+            Page::Time => {
+                if self.zones.is_empty() {
+                    self.zones = zones();
+                }
+                self.zone = fs::read_link("/etc/localtime").ok().and_then(|p| Some(p.to_str()?.split("zoneinfo/").nth(1)?.trim_start_matches("Etc/").to_string())).unwrap_or("UTC".into());
+            }
+            Page::About => self.about = about(),
+            _ => {}
+        }
+    }
+
+    /// Pictures that can become the wallpaper: ours and the user's own.
+    fn pictures(&mut self, cx: &Cx, w: i32, h: i32) {
+        self.asked = true;
+        let home = std::env::var("HOME").unwrap_or_default();
+        let mut own: Vec<PathBuf> = ["Pictures", "Resimler"]
+            .iter()
+            .flat_map(|d| fs::read_dir(format!("{home}/{d}")).into_iter().flatten().flatten())
+            .map(|e| e.path())
+            .filter(|p| p.extension().and_then(|e| e.to_str()).is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg")))
+            .collect();
+        own.sort();
+        self.pictures = std::iter::once(PathBuf::from(WALLPAPER)).chain(own.into_iter().take(11)).map(|p| (p.to_string_lossy().into_owned(), None)).collect();
+        let (tx, Some(wake), all) = (self.news.0.clone(), cx.wake.copy(), self.pictures.iter().map(|p| p.0.clone()).collect::<Vec<_>>()) else { return };
+        std::thread::spawn(move || {
+            for p in all {
+                let photo = Photo::load(p.as_ref(), w, h);
+                let _ = tx.send(News::Photo(p, photo));
+                wake.now();
+            }
+        });
+    }
+
+    fn set(&mut self, k: &str, v: &str) {
+        self.failed = config::save(k, v).map_err(|e| eprintln!("yurt-shell: {e}")).is_err();
+        self.config = Config::load();
+        reload();
+    }
+
+    fn found(&self) -> Vec<&String> {
+        let t = crate::apps::fold(&self.input).replace(' ', "_");
+        let mut v: Vec<&String> = self.zones.iter().filter(|z| crate::apps::fold(z).contains(&t)).collect();
+        v.sort_by_key(|z| **z != self.zone); // the chosen one first
+        v
+    }
+
+    /// The slider moves faster than the hardware is asked.
+    fn slow_set(&mut self) {
+        if let Some((light, v)) = self.pending
+            && Instant::now() >= self.next_set
+        {
+            self.pending = None;
+            self.next_set = Instant::now() + Duration::from_millis(100);
+            if let Ok(me) = std::env::current_exe() {
+                crate::apps::start(&[me.to_string_lossy().into_owned(), if light { "light" } else { "volume" }.into(), "set".into(), v.to_string()]);
+            }
+        }
+    }
+}
+
+/// Name and explanation at the left; returns the middle of the line and the place below it.
+fn line(ui: &mut Ui<Act>, y: f32, name: &str, what: &str, room: f32) -> (f32, f32) {
+    let x = 304.0;
+    if what.is_empty() {
+        ui.text(name, Weight::Semi, 18.0, x, y + 24.0, Color::TEXT);
+    } else {
+        ui.text(name, Weight::Semi, 18.0, x, y + 13.0, Color::TEXT);
+        let what = ui.fit(what, Weight::Regular, 14.0, ui.w - x - 40.0 - room);
+        ui.text(&what, Weight::Regular, 14.0, x, y + 36.0, Color::SOFT);
+    }
+    (y + 24.0, y + 74.0)
+}
+
+impl App for Settings {
+    type Act = Act;
+    const ID: &'static str = "yurt-settings";
+    const SIZE: (f32, f32) = (1060.0, 700.0);
+    fn title(&self) -> &'static str {
+        "Settings"
+    }
+    fn every(&self) -> Option<Duration> {
+        self.pending.map(|_| Duration::from_millis(100)).or((self.page == Page::Look && !self.asked).then_some(Duration::from_millis(1)))
+    }
+    fn tick(&mut self, cx: &mut Cx) -> bool {
+        if !self.asked {
+            self.pictures(cx, 158, 100);
+        }
+        self.slow_set();
+        false
+    }
+    fn woke(&mut self, _: &mut Cx) {
+        while let Ok(n) = self.news.1.try_recv() {
+            match n {
+                News::Photo(p, photo) => {
+                    if let Some(x) = self.pictures.iter_mut().find(|x| x.0 == p) {
+                        x.1 = photo;
+                    }
+                }
+                News::Sound(v, o) => (self.volume, self.outputs) = (v, o),
+                News::Zone(ok) => {
+                    self.failed = !ok;
+                    reload();
+                }
+            }
+        }
+    }
+
+    fn draw(&mut self, ui: &mut Ui<Act>) {
+        let l = ui.lang;
+        ui.icon(icons::SLIDERS, 22.0, 28.0, 25.0, Color::ACCENT);
+        ui.text(l.t("Settings"), Weight::Semi, 19.0, 62.0, 36.0, Color::TEXT);
+        ui.window_buttons(36.0);
+        let mut y = 80.0;
+        for (icon, name, p) in [
+            (icons::PICTURE, l.t("Appearance"), Page::Look), (icons::SCREEN, l.t("Screen"), Page::Screen), (icons::VOLUME, l.t("Sound"), Page::Sound),
+            (icons::GLOBE, l.t("Internet"), Page::Internet), (icons::BELL, l.t("Notifications"), Page::Notes), (icons::DOCUMENT, l.t("Language"), Page::Language),
+            (icons::CLOCK, l.t("Time"), Page::Time), (icons::INFO, l.t("About"), Page::About),
+        ] {
+            let (r, on) = (Rect::new(20.0, y, 236.0, 46.0), p == self.page);
+            let over = ui.hit(r, Act::Go(p));
+            if on || over {
+                ui.round(r, 23.0, Color::TEXT.alpha(if on { 0.13 } else { 0.06 }));
+            }
+            ui.icon(icon, 20.0, 38.0, y + 13.0, if on { Color::ACCENT } else { Color::SOFT });
+            ui.text(name, if on { Weight::Semi } else { Weight::Medium }, 17.0, 72.0, y + 23.0, if on { Color::TEXT } else { Color::SOFT });
+            y += 50.0;
+        }
+
+        let (x, right, top) = (304.0, ui.w - 32.0, 84.0);
+        ui.clip(Some(Rect::new(280.0, 72.0, ui.w - 288.0, ui.h - 84.0)));
+        let mut y = top - ui.scroll / ui.s;
+        let c = &self.config;
+        match self.page {
+            Page::Look => {
+                line(ui, y, l.t("Wallpaper"), l.t("Your own pictures appear here from the Pictures folder"), 0.0);
+                y += 62.0;
+                let (gap, cols) = (14.0, ((right - x + 14.0) / 172.0).floor().max(1.0));
+                let all = COLOURS.iter().map(|c| (c.to_string(), None)).collect::<Vec<_>>();
+                for (i, (p, photo)) in self.pictures.iter().map(|p| (p.0.clone(), Some(&p.1))).chain(all).enumerate() {
+                    let r = Rect::new(x + (i as f32 % cols) * (158.0 + gap), y + (i as f32 / cols).floor() * (100.0 + gap), 158.0, 100.0);
+                    ui.hit(r, Act::Wallpaper(p.clone()));
+                    if p == c.wallpaper {
+                        ui.round(Rect::new(r.x - 4.0, r.y - 4.0, r.w + 8.0, r.h + 8.0), 20.0, Color::ACCENT);
+                        ui.round(Rect::new(r.x - 1.0, r.y - 1.0, r.w + 2.0, r.h + 2.0), 17.0, Color(15, 30, 34, 1.0));
+                    }
+                    match photo {
+                        Some(Some(photo)) => ui.photo(photo, r, 16.0),
+                        Some(None) => ui.round(r, 16.0, CARD),
+                        None => {
+                            let n = |a: usize| u8::from_str_radix(&p[a..a + 2], 16).unwrap_or(0);
+                            ui.round(Rect::new(r.x - 1.0, r.y - 1.0, r.w + 2.0, r.h + 2.0), 17.0, Color::EDGE);
+                            ui.round(r, 16.0, Color(n(1), n(3), n(5), 1.0));
+                            ui.round(Rect::new(r.x + r.w - 26.0, r.y + r.h - 26.0, 14.0, 14.0), 7.0, Color::PALE);
+                        }
+                    }
+                }
+                let rows = ((self.pictures.len() + COLOURS.len()) as f32 / cols).ceil();
+                y += rows * (100.0 + gap) + 20.0;
+                let style = match c.style { Style::Separate => 0, Style::Joined => 1, Style::Single => 2 };
+                let (mid, next) = line(ui, y, l.t("Bar"), l.t("How the three parts at the bottom stand"), 340.0);
+                ui.choice(&[(l.t("Separate"), Act::Set("style", "separate")), (l.t("Joined"), Act::Set("style", "joined")), (l.t("Single"), Act::Set("style", "single"))], style, right, mid);
+                y = next;
+                let (mid, next) = line(ui, y, l.t("Motion"), l.t("Choose Reduced if the desktop stutters"), 260.0);
+                ui.choice(&[(l.t("Full"), Act::Set("motion", "full")), (l.t("Reduced"), Act::Set("motion", "reduced"))], c.reduced_motion as usize, right, mid);
+                y = next;
+                let (mid, next) = line(ui, y, l.t("Size"), l.t("Texts and buttons of the desktop"), 300.0);
+                let n = if c.size < 1.0 { 0 } else if c.size > 1.0 { 2 } else { 1 };
+                ui.choice(&[(l.t("Small"), Act::Set("size", "small")), (l.t("Normal"), Act::Set("size", "normal")), (l.t("Large"), Act::Set("size", "large"))], n, right, mid);
+                y = next;
+                for (name, key, on) in [(l.t("Sound in the bar"), "volume", c.volume), (l.t("Wi-Fi in the bar"), "wifi", c.wifi), (l.t("Battery in the bar"), "battery", c.battery)] {
+                    let (mid, _) = line(ui, y, name, "", 0.0);
+                    ui.switch(on, right, mid, Act::Indicator(key));
+                    y += 52.0;
+                }
+            }
+            Page::Screen => {
+                if let Some(v) = self.light {
+                    let (mid, next) = line(ui, y, l.t("Brightness"), "", 0.0);
+                    ui.slider(v as f32 / 100.0, Rect::new(right - 360.0, mid - 18.0, 290.0, 36.0), Act::Light);
+                    ui.right(&l.percent(v), Weight::Medium, 16.0, right, mid, Color::SOFT);
+                    y = next;
+                }
+                let (mid, next) = line(ui, y, l.t("Night light"), l.t("Warmer colours for the evening"), 100.0);
+                ui.switch(c.night, right, mid, Act::Set("night", if c.night { "off" } else { "on" }));
+                y = next;
+            }
+            Page::Sound => {
+                if let Some((v, muted)) = self.volume {
+                    let (mid, next) = line(ui, y, l.t("Volume"), "", 0.0);
+                    ui.slider(if muted { 0.0 } else { v as f32 / 100.0 }, Rect::new(right - 360.0, mid - 18.0, 290.0, 36.0), Act::Volume);
+                    ui.right(&if muted { l.t("Muted").to_string() } else { l.percent(v) }, Weight::Medium, 16.0, right, mid, Color::SOFT);
+                    y = next - 10.0;
+                    let (mid, next) = line(ui, y, l.t("Mute"), "", 0.0);
+                    ui.switch(muted, right, mid, Act::Mute);
+                    y = next;
+                    ui.text(l.t("Where it plays"), Weight::Medium, 15.0, x, y + 8.0, Color::SOFT);
+                    y += 28.0;
+                    for o in &self.outputs {
+                        y = pick(ui, y, right, &o.name, "", o.on, Act::Output(o.id));
+                    }
+                } else {
+                    ui.text(l.t("No sound output found"), Weight::Medium, 17.0, x, y + 24.0, Color::SOFT);
+                }
+            }
+            Page::Internet => {
+                let state = match system::net("/sys", "/proc") {
+                    system::Net::Wifi(_) => l.t("Connected with Wi-Fi"),
+                    system::Net::Cable => l.t("Connected with a cable"),
+                    _ => l.t("Not connected"),
+                };
+                let (mid, next) = line(ui, y, l.t("Internet"), state, 220.0);
+                ui.button(l.t("Choose a network"), Rect::new(right - 200.0, mid - 19.0, 200.0, 38.0), Act::Networks);
+                y = next;
+            }
+            Page::Notes => {
+                let (mid, next) = line(ui, y, l.t("Notifications"), l.t("Silent ones wait in the day panel"), 260.0);
+                ui.choice(&[(l.t("On"), Act::Set("notifications", "on")), (l.t("Silent"), Act::Set("notifications", "silent"))], c.quiet as usize, right, mid);
+                y = next;
+            }
+            Page::Language => {
+                for (code, name) in &self.languages {
+                    y = pick(ui, y, right, name, "", *code == c.language, Act::Language(code.clone()));
+                }
+                ui.text(l.t("Apps that are already open change when you open them again"), Weight::Regular, 14.0, x, y + 16.0, Color::SOFT);
+                y += 40.0;
+            }
+            Page::Time => {
+                let n = system::now();
+                ui.text(&format!("{:02}:{:02}", n.hour, n.minute), Weight::Semi, 34.0, x, y + 20.0, Color::TEXT);
+                ui.right(&l.long_date(n.day, n.month, n.year), Weight::Medium, 16.0, right, y + 20.0, Color::SOFT);
+                y += 58.0;
+                ui.field(Rect::new(x, y, right - x, 46.0), Some(icons::SEARCH), &self.input, l.t("Search a city"));
+                y += 60.0;
+                let found = self.found();
+                let (seen, tall) = ((ui.h - 84.0, 60.0), 56.0);
+                for z in &found {
+                    if y > -tall && y < seen.0 + seen.1 {
+                        let (area, city) = z.rsplit_once('/').unwrap_or(("", z));
+                        pick(ui, y, right, &city.replace('_', " "), l.t(area), **z == self.zone, Act::Zone(z.to_string()));
+                    }
+                    y += tall;
+                }
+            }
+            Page::About => {
+                for (name, value) in &self.about {
+                    if value.is_empty() {
+                        continue;
+                    }
+                    ui.text(l.t(name), Weight::Medium, 16.0, x, y + 20.0, Color::SOFT);
+                    let v = ui.fit(value, Weight::Semi, 16.0, right - x - 160.0);
+                    ui.text(&v, Weight::Semi, 16.0, x + 160.0, y + 20.0, Color::TEXT);
+                    y += 44.0;
+                }
+            }
+        }
+        if self.failed {
+            ui.text(l.t("This could not be changed"), Weight::Semi, 16.0, x, y + 20.0, Color::ACCENT);
+            y += 40.0;
+        }
+        ui.clip(None);
+        ui.deepest = (y + ui.scroll / ui.s - (ui.h - 20.0)) * ui.s;
+    }
+
+    fn act(&mut self, a: Act, cx: &mut Cx) {
+        match a {
+            Act::Go(p) => self.open(p, cx),
+            Act::Set(k, v) => {
+                self.set(k, v);
+                cx.size = self.config.size;
+            }
+            Act::Indicator(k) => {
+                let c = &self.config;
+                let on: Vec<&str> = [("volume", c.volume), ("wifi", c.wifi), ("battery", c.battery)].iter().filter(|(n, on)| (*n == k) != *on).map(|x| x.0).collect();
+                self.set("indicators", &if on.is_empty() { "none".into() } else { on.join(",") });
+            }
+            Act::Wallpaper(p) => {
+                self.set("wallpaper", &p);
+                if let Ok(me) = std::env::current_exe() {
+                    crate::apps::start(&[me.to_string_lossy().into_owned(), "wallpaper".into()]);
+                }
+            }
+            Act::Networks => control::tell("open wifi"),
+            Act::Mute => {
+                output("wpctl", &["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"]);
+                let _ = control::run(&["volume".into(), "read".into()]);
+                self.sound(cx);
+            }
+            Act::Output(id) => {
+                output("wpctl", &["set-default", &id.to_string()]);
+                let _ = control::run(&["volume".into(), "read".into()]);
+                self.sound(cx);
+            }
+            Act::Language(code) => self.set("language", &code),
+            Act::Zone(z) => {
+                self.zone = z.clone();
+                self.beside(cx, move || {
+                    let run = |c: &str, a: &[&str]| Command::new(c).args(a).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
+                    News::Zone(run("timedatectl", &["--no-ask-password", "set-timezone", &z]) || run("sudo", &["-n", "timedatectl", "set-timezone", &z]))
+                });
+            }
+            Act::Light | Act::Volume => {}
+        }
+    }
+
+    fn slide(&mut self, a: Act, v: f32, _: &mut Cx) {
+        let n = (v * 100.0).round() as u32;
+        if a == Act::Light {
+            self.light = Some(n.max(1));
+            self.pending = Some((true, n.max(1)));
+        } else {
+            self.volume = Some((n, n == 0));
+            self.pending = Some((false, n));
+        }
+        self.slow_set();
+    }
+
+    fn key(&mut self, k: Keysym, text: &str, ctrl: bool, cx: &mut Cx) {
+        if self.page != Page::Time || ctrl {
+            return;
+        }
+        match k {
+            Keysym::BackSpace => drop(self.input.pop()),
+            Keysym::Escape => self.input.clear(),
+            Keysym::Return => {
+                if let Some(z) = self.found().first().map(|z| z.to_string()) {
+                    self.act(Act::Zone(z), cx);
+                }
+            }
+            _ => self.input.extend(text.chars().filter(|c| !c.is_control()).take(40usize.saturating_sub(self.input.chars().count()))),
+        }
+        *cx.scroll = 0.0;
+    }
+}
+
+/// One of several; the chosen one has a tick. Returns the place below.
+fn pick(ui: &mut Ui<Act>, y: f32, right: f32, name: &str, note: &str, on: bool, a: Act) -> f32 {
+    let r = Rect::new(304.0, y, right - 304.0, 50.0);
+    let over = ui.hit(r, a);
+    ui.round(r, 18.0, if over { Color::TEXT.alpha(0.14) } else { CARD });
+    let name = ui.fit(name, Weight::Semi, 17.0, r.w - 200.0);
+    ui.text(&name, Weight::Semi, 17.0, r.x + 20.0, y + 25.0, Color::TEXT);
+    ui.right(note, Weight::Regular, 14.0, right - 52.0, y + 25.0, Color::SOFT);
+    if on {
+        ui.icon(icons::CHECK, 20.0, right - 40.0, y + 15.0, Color::ACCENT);
+    }
+    y + 56.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn sound_outputs() {
+        let t = "Audio\n ├─ Devices:\n │      42. Built-in Audio [alsa]\n │\n ├─ Sinks:\n │  *   46. Built-in Audio Analog Stereo [vol: 0.40 MUTED]\n │      47. HDMI. TV [vol: 1.00]\n │\n ├─ Sources:\n │      48. Mic [vol: 1.00]\n\nVideo\n";
+        let s = sinks(t);
+        assert_eq!(s.iter().map(|o| (o.id, o.name.as_str(), o.on)).collect::<Vec<_>>(), [(46, "Built-in Audio Analog Stereo", true), (47, "HDMI. TV", false)]);
+        assert!(sinks("").is_empty());
+    }
+}

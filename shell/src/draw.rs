@@ -10,7 +10,7 @@ impl Color {
     pub const SOFT: Color = Color(180, 194, 193, 1.0);
     pub const ACCENT: Color = Color(244, 167, 106, 1.0);
     pub const PALE: Color = Color(243, 241, 236, 0.18);
-    pub const GLASS: Color = Color(15, 30, 34, 0.78);
+    pub const GLASS: Color = Color(15, 30, 34, 0.9);
     pub const EDGE: Color = Color(255, 255, 255, 0.14);
     pub fn alpha(self, a: f32) -> Color {
         Color(self.0, self.1, self.2, self.3 * a)
@@ -36,6 +36,11 @@ impl Rect {
     pub fn has(&self, x: f32, y: f32) -> bool {
         x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
     }
+}
+
+/// Screen pixels in one design pixel. Text stays readable on small screens.
+pub fn scale(height: i32, size: f32) -> f32 {
+    (height as f32 / 1080.0).clamp(0.75, 2.0) * size
 }
 
 /// Distance from a point to the edge of a rounded rectangle, negative inside.
@@ -95,18 +100,35 @@ impl Canvas<'_> {
     pub fn round(&mut self, r: Rect, radius: f32, c: Color) {
         let radius = radius.min(r.w / 2.0).min(r.h / 2.0);
         let (x0, y0, x1, y1) = self.bounds(r);
+        // columns that are inside in every row between the first and last pixel row
+        let (in0, in1) = ((r.x + radius.max(1.0)).ceil() as i32, (r.x + r.w - radius.max(1.0)).floor() as i32);
         for y in y0..y1 {
+            let whole = y as f32 >= r.y + 1.0 && y as f32 + 1.0 <= r.y + r.h - 1.0;
             for x in x0..x1 {
+                if whole && x >= in0 && x < in1 {
+                    self.blend(x, y, c, 1.0);
+                    continue;
+                }
                 let d = distance(x as f32 + 0.5, y as f32 + 0.5, &r, radius);
                 self.blend(x, y, c, (0.5 - d).clamp(0.0, 1.0));
             }
         }
     }
 
+    /// The ground of a window. Not see-through: other windows behind it would make text hard to read.
+    pub fn pane(&mut self, r: Rect, radius: f32, s: f32) {
+        self.round(r, radius, Color(15, 30, 34, 1.0));
+        self.edge(r, radius, s);
+    }
+
     pub fn glass(&mut self, r: Rect, radius: f32, s: f32) {
         let radius = radius.min(r.w / 2.0).min(r.h / 2.0);
         self.shadow(r, radius, s);
         self.round(r, radius, Color::GLASS);
+        self.edge(r, radius, s);
+    }
+
+    fn edge(&mut self, r: Rect, radius: f32, s: f32) {
         let line = s.max(1.0);
         let (x0, y0, x1, y1) = self.bounds(r);
         for y in y0..y1 {
@@ -115,6 +137,54 @@ impl Canvas<'_> {
                 if d > -line - 1.0 {
                     self.blend(x, y, Color::EDGE, (0.5 - d).clamp(0.0, 1.0) * (d + line + 0.5).clamp(0.0, 1.0));
                 }
+            }
+        }
+    }
+
+    /// A line of values from 0 to 1 with a light area below, the newest at the right.
+    pub fn graph(&mut self, r: Rect, v: &[f32], room: usize, s: f32) {
+        if v.len() < 2 {
+            return;
+        }
+        let step = r.w / (room - 1) as f32;
+        let y = |i: usize| r.y + r.h - v[i].clamp(0.0, 1.0) * (r.h - 3.0 * s) - 1.5 * s;
+        let from = r.x + r.w - step * (v.len() - 1) as f32;
+        let (x0, _, x1, _) = self.bounds(r);
+        for x in x0..x1 {
+            let t = (x as f32 + 0.5 - from) / step;
+            if t < 0.0 {
+                continue;
+            }
+            let i = (t as usize).min(v.len() - 2);
+            let (a, b) = (y(i), y(i + 1));
+            let at = a + (b - a) * (t - i as f32).min(1.0);
+            // a steep line needs more height to look equally thick
+            let half = 1.1 * s * ((b - a) / step).hypot(1.0);
+            let (_, y0, _, y1) = self.bounds(Rect::new(x as f32, at - half - 1.0, 1.0, r.y + r.h - at + half + 1.0));
+            for py in y0..y1.min((r.y + r.h) as i32) {
+                let d = py as f32 + 0.5 - at;
+                let line = (half + 0.5 - d.abs()).clamp(0.0, 1.0);
+                self.blend(x, py, Color::ACCENT, line.max(if d > 0.0 { 0.16 } else { 0.0 }));
+            }
+        }
+    }
+
+    /// A photo with round corners.
+    pub fn photo(&mut self, p: &Photo, r: Rect, radius: f32) {
+        let (x0, y0, x1, y1) = self.bounds(r);
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let cover = (0.5 - distance(x as f32 + 0.5, y as f32 + 0.5, &r, radius)).clamp(0.0, 1.0);
+                // between the four nearest points
+                let u = ((x as f32 + 0.5 - r.x) / r.w * p.w as f32 - 0.5).clamp(0.0, (p.w - 1) as f32);
+                let v = ((y as f32 + 0.5 - r.y) / r.h * p.h as f32 - 0.5).clamp(0.0, (p.h - 1) as f32);
+                let (i, j) = (u as i32, v as i32);
+                let at = |i: i32, j: i32, k: usize| p.px[((j.min(p.h - 1) * p.w + i.min(p.w - 1)) * 3) as usize + k] as f32;
+                let q = [0, 1, 2].map(|k| {
+                    let (a, b) = (at(i, j, k) + (at(i + 1, j, k) - at(i, j, k)) * u.fract(), at(i, j + 1, k) + (at(i + 1, j + 1, k) - at(i, j + 1, k)) * u.fract());
+                    (a + (b - a) * v.fract() + 0.5) as u8
+                });
+                self.blend(x, y, Color(q[0], q[1], q[2], 1.0), cover);
             }
         }
     }
@@ -191,6 +261,94 @@ impl Image {
         }
         Image { size, px }
     }
+}
+
+/// A small copy of a picture file, cut to its place: red, green, blue.
+pub struct Photo {
+    pub w: i32,
+    pub h: i32,
+    px: Vec<u8>,
+}
+impl Photo {
+    /// Reads PNG and JPEG. Damaged or giant files give nothing.
+    pub fn load(path: &std::path::Path, w: i32, h: i32) -> Option<Photo> {
+        const MOST: usize = 50_000_000;
+        if w < 1 || h < 1 || std::fs::metadata(path).ok()?.len() > 60_000_000 {
+            return None;
+        }
+        let data = std::fs::read(path).ok()?;
+        let (sw, sh, px, step, turn) = if data.starts_with(b"\x89PNG") {
+            let dim = |at: usize| Some(u32::from_be_bytes(data.get(at..at + 4)?.try_into().ok()?) as usize);
+            if dim(16)?.checked_mul(dim(20)?)? > MOST {
+                return None;
+            }
+            let m = tiny_skia::Pixmap::decode_png(&data).ok()?;
+            (m.width() as usize, m.height() as usize, m.take(), 4, 1)
+        } else if data.starts_with(&[0xff, 0xd8]) {
+            use zune_jpeg::{JpegDecoder, zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions}};
+            let mut d = JpegDecoder::new_with_options(ZCursor::new(&data[..]), DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGB));
+            d.decode_headers().ok()?;
+            let (sw, sh) = d.dimensions()?;
+            if sw * sh > MOST {
+                return None;
+            }
+            let turn = d.exif().and_then(|e| orientation(e)).unwrap_or(1);
+            (sw, sh, d.decode().ok()?, 3, turn)
+        } else {
+            return None;
+        };
+        drop(data);
+        if px.len() < sw * sh * step || sw == 0 || sh == 0 {
+            return None;
+        }
+        // phones store the picture as the sensor saw it and note how it was held
+        let (tw, th) = if turn >= 5 { (sh, sw) } else { (sw, sh) };
+        let k = (tw as f32 / w as f32).min(th as f32 / h as f32);
+        let (ox, oy) = ((tw as f32 - w as f32 * k) / 2.0, (th as f32 - h as f32 * k) / 2.0);
+        let mut out = Vec::with_capacity((w * h * 3) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                let (mut sum, mut n) = ([0u32; 3], 0);
+                // up to 4 by 4 samples are plenty for a small copy
+                let many = (k.ceil() as i32).clamp(1, 4);
+                for (i, j) in (0..many * many).map(|q| (q % many, q / many)) {
+                    let tx = ((ox + (x as f32 + (i as f32 + 0.5) / many as f32) * k) as usize).min(tw - 1);
+                    let ty = ((oy + (y as f32 + (j as f32 + 0.5) / many as f32) * k) as usize).min(th - 1);
+                    let (sx, sy) = match turn {
+                        2 => (sw - 1 - tx, ty),
+                        3 => (sw - 1 - tx, sh - 1 - ty),
+                        4 => (tx, sh - 1 - ty),
+                        5 => (ty, tx),
+                        6 => (ty, sh - 1 - tx),
+                        7 => (sw - 1 - ty, sh - 1 - tx),
+                        8 => (sw - 1 - ty, tx),
+                        _ => (tx, ty),
+                    };
+                    let p = &px[(sy * sw + sx) * step..][..3];
+                    for (s, v) in sum.iter_mut().zip(p) {
+                        *s += *v as u32;
+                    }
+                    n += 1;
+                }
+                out.extend(sum.map(|s| (s / n) as u8));
+            }
+        }
+        Some(Photo { w, h, px: out })
+    }
+}
+
+/// How the camera was held, 1 to 8, from the photo's notes.
+fn orientation(e: &[u8]) -> Option<u8> {
+    let e = e.strip_prefix(b"Exif\0\0").unwrap_or(e);
+    let little = e.starts_with(b"II");
+    let n = |at: usize, len: usize| {
+        let b = e.get(at..at.checked_add(len)?)?;
+        let f = |v: usize, x: &u8| v << 8 | *x as usize;
+        Some(if little { b.iter().rev().fold(0, f) } else { b.iter().fold(0, f) })
+    };
+    let first = n(4, 4)?;
+    let v = (0..n(first, 2)?).map(|i| first + 2 + i * 12).find(|at| n(*at, 2) == Some(0x112)).and_then(|at| n(at + 8, 2))?;
+    (1..=8).contains(&v).then_some(v as u8)
 }
 
 struct Stamp {
@@ -387,6 +545,14 @@ mod tests {
         i.text(&mut cv, "Outside", Weight::Semi, 30.0, -20.0, 18.0, Color::TEXT);
         i.icon(&mut cv, crate::icons::WIFI[3], 24.0, 30.0, 10.0, Color::TEXT);
         assert!(px.chunks(4).all(|p| p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3]), "colour above alpha");
+    }
+    #[test]
+    fn photo_notes() {
+        let mut e = b"II*\0\x08\0\0\0\x01\0".to_vec();
+        e.extend([0x12, 1, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0]);
+        assert_eq!(orientation(&e), Some(6));
+        assert_eq!(orientation(&e[..14]), None);
+        assert_eq!(orientation(b"II*\0\xff\xff\xff\xff"), None);
     }
     #[test]
     fn huge_pictures_are_refused() {

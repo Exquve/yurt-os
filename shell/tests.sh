@@ -22,6 +22,12 @@ key(){ wtype -s 300 "$@"; sleep .5; }
 "$1" open menu; sleep .6; shot menu; key foot -s 300 -k Return; sleep .6; check "$(wlrctl toplevel list | grep -c foot)" = 2 "the menu finds and starts an app"
 "$1" open control; sleep .8; shot control; key -k Escape
 "$1" open day; sleep .8; shot day; key -k Escape; sleep .5
+mkdir -p "$T"/{A,B}; echo one > "$T/A/x.txt"; echo old > "$T/B/x.txt"; "$1" files "$T/A" 2>>"$T/shell.log" & F=$!; sleep 1; shot files
+key -k Right -s 100 -M ctrl c -m ctrl -s 100 -k BackSpace -s 200 -k Escape; kill -0 $F; check $? = 0 "files: moves about with the keys"; kill $F
+"$1" files "$T/A" 2>>"$T/shell.log" & F=$!; sleep 1; key -k Right -k F2 -s 100 new -k Return; check "$(ls "$T/A")" = new.txt "files: a new name keeps the ending"
+key -k Delete; check "$(ls "$T/A")$(ls "$T/.local/share/Trash/files")" = new.txt "files: Delete moves to the trash"; kill $F
+"$1" tasks 2>>"$T/shell.log" & F=$!; sleep 2; shot tasks; kill -0 $F; check $? = 0 "tasks opens"; kill $F
+"$1" settings 2>>"$T/shell.log" & F=$!; sleep 1.5; shot settings; kill -0 $F; check $? = 0 "settings opens"; kill $F; sleep .3
 "$1" lock & K=$!; sleep 1; shot lock; key wrong -s 200 -k Return; sleep 2.5; kill -0 $K; check $? = 0 "a wrong password keeps the screen locked"
 pkill -KILL -P $K; sleep 1; check "$(pgrep -c -P $K)" = 1 "a crashed lock screen comes back"; kill $K; pkill -P $K 2>/dev/null; pkill -f "^$1 lock-screen"; sleep .3
 a=$(ticks); sleep 5; check $(($(ticks) - a)) -le 1 "does nothing while nothing changes"

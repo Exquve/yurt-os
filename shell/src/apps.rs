@@ -118,6 +118,42 @@ pub fn all(lang: &str) -> Vec<App> {
     found
 }
 
+/// The app a window belongs to: named like it, or saying so with "StartupWMClass".
+pub fn of_window(id: &str) -> String {
+    let dirs = data_dirs();
+    if dirs.iter().any(|d| d.join(format!("applications/{id}.desktop")).is_file()) {
+        return id.into();
+    }
+    let line = format!("startupwmclass={}", id.to_lowercase());
+    dirs.iter()
+        .flat_map(|d| fs::read_dir(d.join("applications")).into_iter().flatten().flatten())
+        .find(|e| fs::read_to_string(e.path()).is_ok_and(|t| t.lines().any(|l| l.to_lowercase() == line)))
+        .and_then(|e| Some(e.file_name().to_str()?.strip_suffix(".desktop")?.to_string()))
+        .unwrap_or(id.into())
+}
+
+/// Every app with the file types it opens, the user's choice first.
+pub fn with_types(lang: &str) -> Vec<(App, String)> {
+    let mut v: Vec<(App, String)> = all(lang)
+        .into_iter()
+        .filter_map(|a| {
+            let t = data_dirs().iter().find_map(|d| fs::read_to_string(d.join(format!("applications/{}.desktop", a.id))).ok())?;
+            let types = t.lines().find_map(|l| l.strip_prefix("MimeType="))?.to_string();
+            Some((a, types))
+        })
+        .collect();
+    // "image/png=viewer.desktop;" in the user's list wins
+    let home = std::env::var("HOME").unwrap_or_default();
+    let own = fs::read_to_string(std::env::var("XDG_CONFIG_HOME").unwrap_or(format!("{home}/.config")) + "/mimeapps.list").unwrap_or_default();
+    for (kind, app) in crate::config::pairs(&own) {
+        let id = app.split(';').next().unwrap_or_default().trim_end_matches(".desktop");
+        if let Some(a) = v.iter().find(|a| a.0.id == id).map(|a| a.0.clone()) {
+            v.insert(0, (a, kind.into()));
+        }
+    }
+    v
+}
+
 /// Positions of the apps that fit the typed text, names that start with it first.
 pub fn search(all: &[App], text: &str) -> Vec<usize> {
     let t = fold(text.trim());

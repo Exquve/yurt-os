@@ -8,7 +8,10 @@ fn read(p: impl AsRef<Path>) -> Option<String> {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Battery {
     pub percent: u32,
+    /// Plugged in
     pub charging: bool,
+    /// Plugged in, and nothing left to charge
+    pub full: bool,
 }
 
 pub fn battery(sys: &str) -> Option<Battery> {
@@ -23,7 +26,8 @@ pub fn battery(sys: &str) -> Option<Battery> {
     let p = found.first()?;
     let percent = read(p.join("capacity"))?.parse::<u32>().ok()?.min(100);
     let status = read(p.join("status")).unwrap_or_default();
-    Some(Battery { percent, charging: matches!(status.as_str(), "Charging" | "Full" | "Not charging") })
+    let full = matches!(status.as_str(), "Full" | "Not charging");
+    Some(Battery { percent, charging: full || status == "Charging", full })
 }
 
 /// Minutes until the battery is empty, when the hardware tells its use.
@@ -169,7 +173,7 @@ mod tests {
             ("class/power_supply/AAA/type", "Battery\n"), ("class/power_supply/AAA/scope", "Device\n"), ("class/power_supply/AAA/capacity", "3\n"),
             ("class/power_supply/BAT0/type", "Battery\n"), ("class/power_supply/BAT0/capacity", "78\n"), ("class/power_supply/BAT0/status", "Discharging\n"),
         ]);
-        assert_eq!(battery(&d.0), Some(Battery { percent: 78, charging: false }));
+        assert_eq!(battery(&d.0), Some(Battery { percent: 78, charging: false, full: false }));
         assert_eq!(battery("/nonexistent"), None);
     }
     #[test]

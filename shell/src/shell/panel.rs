@@ -17,6 +17,7 @@ pub enum Act {
     Start(usize),
     PowerMenu,
     Lock,
+    Settings,
     Restart,
     Off,
     Quiet,
@@ -331,14 +332,14 @@ impl Shell {
     fn app_tile(&mut self, cv: &mut Canvas, s: f32, i: usize, r: Rect) {
         let Some(p) = &mut self.panel else { return };
         let (app, icon) = &mut p.apps[i];
-        let own = app.id == "foot" || app.id.ends_with(".foot");
-        let icon = icon.get_or_insert_with(|| if own { None } else { apps::icon_png(&app.icon).and_then(|b| Image::from_png(&b, r.w as i32, false)) });
+        let own = icons::own(&app.id);
+        let icon = icon.get_or_insert_with(|| if own.is_some() { None } else { apps::icon_png(&app.icon).and_then(|b| Image::from_png(&b, r.w as i32, false)) });
         if let Some(i) = icon {
             return cv.image(i, r.x, r.y, 1.0);
         }
-        cv.round(r, 18.0 * s, Color(52, 73, 79, 1.0));
-        if own {
-            return self.ink.icon(cv, icons::TERMINAL, 34.0 * s, r.x + 15.0 * s, r.y + 15.0 * s, Color::TEXT);
+        cv.round(r, 18.0 * s, own.map_or(Color(52, 73, 79, 1.0), |o| o.1));
+        if let Some((path, _)) = own {
+            return self.ink.icon(cv, path, 34.0 * s, r.x + 15.0 * s, r.y + 15.0 * s, Color::TEXT);
         }
         let letter: String = app.name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
         let w = self.ink.width(&letter, Weight::Semi, 30.0 * s);
@@ -360,10 +361,16 @@ impl Shell {
         let mid = y + BAR * s / 2.0;
         let (t, c) = match self.confirm_text() {
             Some(t) => (t, Color::ACCENT),
-            None => ("Yurt OS".into(), Color::TEXT),
+            None => (self.lang.settings.clone(), Color::TEXT),
         };
-        let t = self.ink.fit(&t, Weight::Semi, 16.0 * s, 222.0 * s);
-        self.ink.text(cv, &t, Weight::Semi, 16.0 * s, x + 24.0 * s, mid, c);
+        let b = Rect::new(x + 8.0 * s, mid - 20.0 * s, 206.0 * s, 40.0 * s);
+        if self.mouse.is_some_and(|(x, y)| b.has(x, y)) {
+            cv.round(b, 20.0 * s, Color::PALE.alpha(0.4));
+        }
+        self.hits.push((b, Hit::Act(3)));
+        self.ink.icon(cv, icons::SLIDERS, 20.0 * s, x + 22.0 * s, mid - 10.0 * s, Color::SOFT);
+        let t = self.ink.fit(&t, Weight::Semi, 16.0 * s, 164.0 * s);
+        self.ink.text(cv, &t, Weight::Semi, 16.0 * s, x + 52.0 * s, mid, c);
         for (i, icon, act) in [(2.0, icons::LOCK, Act::Lock), (1.0, icons::RESTART, Act::Restart), (0.0, icons::POWER, Act::Off)] {
             let b = Rect::new(x + (CONTROL_W - 20.0 - 40.0 - i * 44.0) * s, mid - 20.0 * s, 40.0 * s, 40.0 * s);
             if self.mouse.is_some_and(|(x, y)| b.has(x, y)) {
@@ -438,7 +445,7 @@ impl Shell {
             }
             self.half(cv, s, half, icons::BELL, &title, &t, !self.quiet);
             if let Some(b) = self.battery {
-                let left = if b.charging { Some(self.lang.charging.clone()) } else { system::battery_minutes("/sys").map(|m| self.lang.time_left(m)) };
+                let left = if b.full { Some(self.lang.plugged.clone()) } else if b.charging { Some(self.lang.charging.clone()) } else { system::battery_minutes("/sys").map(|m| self.lang.time_left(m)) };
                 let (t, big) = (left.unwrap_or(self.lang.battery.clone()), self.lang.percent(b.percent));
                 self.half(cv, s, Rect { x: r.x + r.w / 2.0, ..half }, icons::BOLT, &t, &big, b.charging);
             }
@@ -540,7 +547,9 @@ impl Shell {
 
     fn slider(&mut self, cv: &mut Canvas, s: f32, card: Rect, at: f32, light: bool) {
         let mid = card.y + at * s;
-        let v = if light { self.light_x.x } else { self.volume_x.x }.clamp(0.0, 1.0);
+        // muted sound keeps showing how loud it will be again
+        let muted = !light && self.muted;
+        let v = if light { self.light_x.x } else if muted { self.volume as f32 / 100.0 } else { self.volume_x.x }.clamp(0.0, 1.0);
         let icon = if light {
             icons::SUN
         } else if self.muted || self.volume == 0 {
@@ -557,11 +566,11 @@ impl Shell {
         let bar = |from: f32, to: f32| Rect::new(x + w * from, mid - 2.0 * s, (w * (to - from)).max(0.0), 4.0 * s);
         cv.round(bar(0.0, 1.0), 2.0 * s, Color::PALE);
         // white up to 80%, orange above
-        cv.round(bar(0.0, v.min(0.8)), 2.0 * s, Color::TEXT);
-        if v > 0.8 {
+        cv.round(bar(0.0, v.min(0.8)), 2.0 * s, if muted { Color::SOFT } else { Color::TEXT });
+        if v > 0.8 && !muted {
             cv.round(bar(0.8, v), 2.0 * s, Color::ACCENT);
         }
-        cv.round(Rect::new(x + w * v - 8.0 * s, mid - 8.0 * s, 16.0 * s, 16.0 * s), 8.0 * s, Color::TEXT);
+        cv.round(Rect::new(x + w * v - 8.0 * s, mid - 8.0 * s, 16.0 * s, 16.0 * s), 8.0 * s, if muted { Color::SOFT } else { Color::TEXT });
         let t = self.lang.percent((v * 100.0).round() as u32);
         let tw = self.ink.width(&t, Weight::Medium, 15.0 * s);
         self.ink.text(cv, &t, Weight::Medium, 15.0 * s, card.x + card.w - 18.0 * s - tw, mid, Color::SOFT);
@@ -780,13 +789,22 @@ impl Shell {
                 self.own(&["lock"]);
                 self.close_panel();
             }
+            Act::Settings => {
+                self.own(&["settings"]);
+                self.close_panel();
+            }
             Act::Quiet => {
                 self.quiet = !self.quiet;
+                let _ = crate::config::save("notifications", if self.quiet { "silent" } else { "on" });
                 if self.quiet {
                     self.notes.clear();
                 }
             }
-            Act::Night => self.night(),
+            Act::Night => {
+                self.night(self.nights.is_empty());
+                self.config.night = !self.nights.is_empty();
+                let _ = crate::config::save("night", if self.nights.is_empty() { "off" } else { "on" });
+            }
             Act::WifiPage => {
                 if let Some(p) = &mut self.panel {
                     p.wifi_page = true;
@@ -834,7 +852,10 @@ impl Shell {
         }
     }
 
-    fn night(&mut self) {
+    pub(super) fn night(&mut self, on: bool) {
+        if on != self.nights.is_empty() {
+            return;
+        }
         if !self.nights.is_empty() {
             self.nights.drain(..).for_each(|n| n.destroy());
         } else if let Some(m) = &self.gamma {
@@ -872,6 +893,7 @@ impl Shell {
 
     fn key(&mut self, sym: Keysym, text: &str) {
         self.dirty = true;
+        let s = self.scale();
         let Some(p) = &mut self.panel else { return };
         let typing = p.kind == Kind::Menu || p.ask.is_some();
         let before = p.input.clone();
@@ -912,7 +934,6 @@ impl Shell {
                 }
                 .min(last);
                 p.hover = None;
-                let s = (self.output_height as f32 / 1080.0).clamp(0.75, 2.0) * self.factor as f32;
                 let row = (p.pick / 4) as f32 * ROW * s;
                 let seen = p.height.target - (192.0 - 12.0) * s;
                 p.scroll.target = p.scroll.target.clamp((row + ROW * s - seen).max(0.0), row.max(0.0));

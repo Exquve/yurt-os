@@ -2,7 +2,7 @@
 
 A light desktop operating system for old and new PCs, based on Debian 13. Nothing you are not using should be running, so memory and CPU stay free for the app or game you open.
 
-> **Status: early development.** The bar and the pill of the desktop work; the menu, the control panel and the installer do not exist yet. What you can try today is the measurement image described below.
+> **Status: early development.** The desktop and its own apps (Files, Settings, Tasks) work; the installer does not exist yet. What you can try today is the measurement image described below.
 
 ## Goals
 
@@ -25,7 +25,17 @@ The full plan is in [docs/design.md](docs/design.md).
 | Day panel | the pill, or Super+N | calendar, music, past notifications |
 | Lock screen | the control panel, or Super+L | asks for your password through PAM |
 
-A closed panel uses no memory. Volume and brightness keys and the shortcuts above run `yurt-shell` commands; `yurt-shell help` lists them. The shell draws by itself without a UI toolkit, and does nothing while nothing changes. In our tests it used under 6 MB of RAM.
+It also contains the three apps every desktop needs:
+
+| App | Shortcut | What it does |
+|---|---|---|
+| Files | Super+E | folders, picture previews, copy, move, rename, search, trash, USB drives |
+| Settings | Super+I | wallpaper, bar, motion, text size, screen, sound, internet, notifications, language, time |
+| Tasks | Ctrl+Shift+Esc | what each app uses, closes or stops it; Advanced adds graphs, disk and network |
+
+Files never writes over an existing file: a name that is taken gets a number. Deleting moves to the trash; only the trash can delete for good, and it asks twice.
+
+A closed panel or app uses no memory. Volume and brightness keys and the shortcuts above run `yurt-shell` commands; `yurt-shell help` lists them. The shell draws by itself without a UI toolkit, and does nothing while nothing changes. In our tests it used under 6 MB of RAM.
 
 Building needs `libxkbcommon-dev` and `pkg-config`.
 
@@ -40,6 +50,11 @@ Settings are in `~/.config/yurt/shell.conf`, one `key = value` per line:
 | `style` | `joined` (default), `separate`, `single` |
 | `motion` | `full` (default), `reduced` |
 | `language` | `en` (default), `tr` |
+| `size` | `small`, `normal` (default), `large` |
+| `wallpaper` | path of a PNG or JPEG picture, or a colour such as `#1f3f4a` |
+| `notifications` | `on` (default), `silent` |
+| `night` | `off` (default), `on` |
+| `tasks` | `simple` (default), `advanced` |
 | `pins` | apps always shown, such as `google-chrome,foot` |
 | `indicators` | what the right side shows: `volume,wifi,battery` |
 

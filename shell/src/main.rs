@@ -1,17 +1,22 @@
-//! The bar and pill of Yurt OS.
+//! The desktop of Yurt OS: bar, panels, lock screen and its own apps, in one program.
 mod apps;
 mod bus;
 mod config;
 mod control;
 mod draw;
+mod files;
 mod icons;
 mod lang;
 mod lock;
 mod motion;
 mod night;
+mod settings;
 mod shell;
 mod system;
+mod tasks;
+mod wallpaper;
 mod wifi;
+mod window;
 mod windows;
 
 fn main() {

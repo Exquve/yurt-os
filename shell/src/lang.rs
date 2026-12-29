@@ -1,4 +1,6 @@
 //! Texts. English is built in; other languages are files in LANG_DIR.
+use std::collections::HashMap;
+
 pub const LANG_DIR: &str = "/usr/share/yurt/lang";
 
 pub struct Lang {
@@ -21,6 +23,7 @@ pub struct Lang {
     pub silent: String,
     pub battery: String,
     pub charging: String,
+    pub plugged: String,
     pub time_left: String,
     pub night: String,
     pub wifi: String,
@@ -39,6 +42,9 @@ pub struct Lang {
     pub checking: String,
     pub bad_password: String,
     pub caps: String,
+    pub settings: String,
+    /// Texts of our own apps, by their English text
+    apps: HashMap<String, String>,
 }
 
 fn list(s: &str) -> Vec<String> {
@@ -67,6 +73,7 @@ impl Lang {
             silent: "Silent".into(),
             battery: "Battery".into(),
             charging: "Charging".into(),
+            plugged: "Plugged in".into(),
             time_left: "{h} h {m} min left".into(),
             night: "Night light".into(),
             wifi: "Wi-Fi".into(),
@@ -85,6 +92,8 @@ impl Lang {
             checking: "Checking…".into(),
             bad_password: "Wrong password".into(),
             caps: "Caps Lock is on".into(),
+            settings: "Settings".into(),
+            apps: HashMap::new(),
         }
     }
 
@@ -113,6 +122,7 @@ impl Lang {
                 "silent" => l.silent = v,
                 "battery" => l.battery = v,
                 "charging" => l.charging = v,
+                "plugged" => l.plugged = v,
                 "time_left" => l.time_left = v,
                 "night" => l.night = v,
                 "wifi" => l.wifi = v,
@@ -131,6 +141,7 @@ impl Lang {
                 "checking" => l.checking = v,
                 "bad_password" => l.bad_password = v,
                 "caps" => l.caps = v,
+                "settings" => l.settings = v,
                 _ => {}
             }
         }
@@ -145,6 +156,33 @@ impl Lang {
         }
     }
 
+    /// The language with the texts of our own apps too, which the bar does not need.
+    pub fn load_apps(code: &str) -> Self {
+        let mut l = Self::load(code);
+        if code != "en" && !code.contains('/') {
+            let t = std::fs::read_to_string(format!("{LANG_DIR}/{code}-apps.conf")).unwrap_or_default();
+            l.apps = crate::config::pairs(&t).map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        }
+        l
+    }
+    /// The translation of an English text, or that text itself.
+    pub fn t<'a>(&'a self, english: &'a str) -> &'a str {
+        self.apps.get(english).map_or(english, |s| s)
+    }
+    /// The same with `{n}` filled in.
+    pub fn tn(&self, english: &str, n: impl std::fmt::Display) -> String {
+        self.t(english).replace("{n}", &n.to_string())
+    }
+    /// "1.5 GB", with the decimal mark of the language.
+    pub fn size(&self, bytes: u64) -> String {
+        let (mut v, mut u) = (bytes as f64, 0);
+        while v >= 1000.0 && u < 4 {
+            v /= 1024.0;
+            u += 1;
+        }
+        let n = if u < 2 || v >= 100.0 { format!("{v:.0}") } else { format!("{v:.1}") };
+        format!("{} {}", n.replace('.', self.t(".")), ["B", "KB", "MB", "GB", "TB"][u])
+    }
     pub fn percent(&self, n: u32) -> String {
         self.percent.replace("{n}", &n.to_string())
     }
@@ -177,6 +215,28 @@ mod tests {
         assert_eq!(l.date(2, 29, 11), "29 Aralık Salı");
         assert_eq!(l.percent(78), "%78");
         assert_eq!(l.battery_body(15), "%15 kaldı, şarja tak");
+    }
+    #[test]
+    fn every_app_text_is_translated() {
+        let pack = include_str!("../lang/tr-apps.conf");
+        let all: HashMap<&str, &str> = crate::config::pairs(pack).collect();
+        let mut missing = vec![];
+        for src in [include_str!("tasks.rs"), include_str!("settings.rs"), include_str!("files/mod.rs")] {
+            for (at, len) in src.match_indices(".t(\"").map(|m| (m.0, 4)).chain(src.match_indices(".tn(\"").map(|m| (m.0, 5))).chain(src.match_indices("tr!(\"").map(|m| (m.0, 5))) {
+                let rest = &src[at + len..];
+                let rest = rest.strip_prefix('"').unwrap_or(rest);
+                let text = &rest[..rest.find('"').unwrap()];
+                if !all.contains_key(text) {
+                    missing.push(text);
+                }
+            }
+        }
+        assert!(missing.is_empty(), "{missing:?}");
+    }
+    #[test]
+    fn sizes() {
+        let l = Lang::english();
+        assert_eq!([0, 999, 1500, 2_202_009, 1_610_612_736].map(|n| l.size(n)), ["0 B", "999 B", "1 KB", "2.1 MB", "1.5 GB"]);
     }
     #[test]
     fn damaged_pack_stays_english() {

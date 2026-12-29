@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Tasks
+Name[tr]=Görevler
+Comment=What is running, and closing it
+Exec=yurt-shell tasks
+Icon=yurt-tasks
+Terminal=false
+Categories=System;Monitor;

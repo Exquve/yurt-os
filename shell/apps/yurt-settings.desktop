@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Settings
+Name[tr]=Ayarlar
+Comment=How the desktop looks and works
+Exec=yurt-shell settings
+Icon=yurt-settings
+Terminal=false
+Categories=Settings;

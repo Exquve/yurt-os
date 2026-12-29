@@ -27,3 +27,34 @@ pub const FORWARD: &str = "M9 5l7 7l-7 7";
 pub const BACK: &str = "M15 5l-7 7l7 7";
 pub const CHECK: &str = "M20 6L9 17l-5-5";
 pub const ARROW: &str = "M5 12h14M13 6l6 6l-6 6";
+pub const CROSS: &str = "M5 5l14 14M19 5L5 19";
+pub const MINUS: &str = "M5 12h14";
+pub const PLUS: &str = "M12 5v14M5 12h14";
+pub const ACTIVITY: &str = "M3 12h4l3-8l4 16l3-8h4";
+pub const SLIDERS: &str = "M4 7h9M19 7h1M4 17h1M11 17h9M13 7a3 3 0 1 0 6 0a3 3 0 1 0-6 0zM5 17a3 3 0 1 0 6 0a3 3 0 1 0-6 0z";
+pub const FOLDER: &str = "M5 5h4.500l2.500 3h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-14a2 2 0 0 1-2-2v-10a2 2 0 0 1 2-2z";
+pub const HOME: &str = "M4 11l8-7l8 7v8a1 1 0 0 1-1 1h-14a1 1 0 0 1-1-1zM10 20v-6h4v6";
+pub const DOWNLOAD: &str = "M12 4v11M7 10.500l5 5l5-5M5 20h14";
+pub const DOCUMENT: &str = "M7 3h7l5 5v11a2 2 0 0 1-2 2h-10a2 2 0 0 1-2-2v-14a2 2 0 0 1 2-2zM14 3v5h5M9 13h6M9 17h6";
+pub const PICTURE: &str = "M6 4h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-12a2 2 0 0 1-2-2v-12a2 2 0 0 1 2-2zM4 16l5-5l8 8M14 14l2-2l4 4M14.500 8.500a1 1 0 1 0 2 0a1 1 0 1 0-2 0z";
+pub const MUSIC: &str = "M9 18V5l11-2v13M3 18a3 3 0 1 0 6 0a3 3 0 1 0-6 0zM14 16a3 3 0 1 0 6 0a3 3 0 1 0-6 0z";
+pub const VIDEO: &str = "M5 6h9a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-9a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2zM16 10.500l5-3v9l-5-3";
+pub const USB: &str = "M8 9h8v9a3 3 0 0 1-3 3h-2a3 3 0 0 1-3-3zM9.500 9V3h5v6M12 14v2";
+pub const TRASH: &str = "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5";
+pub const SCREEN: &str = "M5 4h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-14a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2zM8 21h8M12 17v4";
+pub const CLOCK: &str = "M3 12a9 9 0 1 0 18 0a9 9 0 1 0-18 0zM12 7v5l3.500 2";
+pub const INFO: &str = "M3 12a9 9 0 1 0 18 0a9 9 0 1 0-18 0zM12 11v5M12 7.500v.3";
+pub const GLOBE: &str = "M3 12a9 9 0 1 0 18 0a9 9 0 1 0-18 0zM3 12h18M12 3c3 3 3.500 6 3.500 9s-.5 6-3.500 9c-3-3-3.500-6-3.500-9s.5-6 3.500-9";
+
+/// Icon and colour of our own apps.
+pub fn own(id: &str) -> Option<(&'static str, crate::draw::Color)> {
+    use crate::draw::Color;
+    Some(match id {
+        "yurt-files" => (FOLDER, Color(217, 154, 43, 1.0)),
+        "yurt-settings" => (SLIDERS, Color(111, 130, 133, 1.0)),
+        "yurt-tasks" => (ACTIVITY, Color(219, 106, 91, 1.0)),
+        "foot" | "org.codeberg.dnkl.foot" => (TERMINAL, Color(52, 73, 79, 1.0)),
+        _ => return None,
+    })
+}
+pub const EJECT: &str = "M12 5l7 9h-14zM5 19h14";
