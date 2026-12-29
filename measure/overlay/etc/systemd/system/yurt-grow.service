@@ -1,0 +1,9 @@
+[Unit]
+Description=Use the whole USB drive
+ConditionPathExists=!/var/lib/yurt-grown
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/yurt-grow
+ExecStartPost=/usr/bin/touch /var/lib/yurt-grown
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,12 @@
+#!/bin/bash
+# Grows the root partition to the end of the USB drive, once. Only ever touches the
+# drive the system is running from.
+set -eu
+part=$(findmnt -no SOURCE /); [ "$(blkid -s LABEL -o value "$part")" = YURTROOT ]
+name=$(basename "$(readlink -f "$part")"); disk=/dev/$(basename "$(dirname "$(readlink -f "/sys/class/block/$name")")")
+n=$(cat "/sys/class/block/$name/partition"); [ "$n" = 5 ]
+free=$(( $(blockdev --getsz "$disk") - $(cat "/sys/class/block/$name/start") - $(cat "/sys/class/block/$name/size") ))
+if [ "$free" -gt 200000 ]; then
+  echo ', +' | sfdisk -q --no-reread --force -N "$n" "$disk"; partx -u --nr "$n" "$disk"
+fi
+resize2fs "$part"  # does nothing when the file system already fills the partition

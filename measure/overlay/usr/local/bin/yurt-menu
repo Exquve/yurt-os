@@ -21,16 +21,19 @@ wifi(){
     || { echo "Could not connect. Check the password."; return; }
   sleep 4; if curl -sI --max-time 10 https://www.google.com >/dev/null; then echo "Connected, the internet works."; else echo "Connected to the network, but the internet is not reachable."; fi
 }
-chrome(){ # gpu or cpu: what decodes the video
-  local flag=--enable-features=AcceleratedVideoDecodeLinuxGL; [ "$1" = cpu ] && flag=--disable-accelerated-video-decode
+get_chrome(){
   if ! command -v google-chrome-stable >/dev/null; then
     echo "Downloading Chrome from Google (step 1 of 2)..."
     curl -f --progress-bar -o /tmp/chrome.deb https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb \
       && echo "Installing to the USB drive (step 2 of 2). This is slow on most drives." \
       && sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -o Dpkg::Options::=--force-unsafe-io /tmp/chrome.deb \
-      || { echo "Could not install Chrome. Is the internet connected?"; rm -f /tmp/chrome.deb; return; }
+      || { echo "Could not install Chrome. Is the internet connected?"; rm -f /tmp/chrome.deb; return 1; }
     rm -f /tmp/chrome.deb; sudo apt-get clean
   fi
+}
+chrome(){ # gpu or cpu: what decodes the video
+  local flag=--enable-features=AcceleratedVideoDecodeLinuxGL; [ "$1" = cpu ] && flag=--disable-accelerated-video-decode
+  get_chrome || return
   pkill -x chrome && sleep 3 # flags only apply to a fresh start
   google-chrome-stable --no-first-run --ozone-platform=wayland "$flag" --enable-logging=stderr https://www.youtube.com >"$OUT/chrome-$1.txt" 2>&1 &
   echo "Chrome is starting. Play a video (not full screen), come back to this window and choose 3."
@@ -40,7 +43,8 @@ last=$(find "$OUT" -maxdepth 1 -name 'report-*.txt' 2>/dev/null | sort -V | tail
 [ -n "$last" ] && { head -14 "$last" | tr -d '\r'; echo; echo "Full report on the USB drive: ${last##*/}"; }
 while :; do
   printf '\nWhat next?\n  1  Connect to Wi-Fi\n  2  Chrome, video decoded by the graphics card\n  3  Measure while a video plays (30 seconds)\n  4  Test the sound\n  5  Restart to measure idle RAM again\n  6  Chrome, video decoded by the CPU\n  0  Shut down\n'
+  command -v yurt-remote >/dev/null && echo "  7  Let Claude work on this computer (asks you to sign in)"
   read -rp "Your choice: " s || exit 0
-  case $s in 1) wifi; pause;; 2) chrome gpu; pause;; 6) chrome cpu; pause;; 3) echo "Measuring, keep the video playing..."; sudo yurt-measure video > /tmp/video.txt; head -8 /tmp/video.txt; pause;; 4) sound; pause;;
+  case $s in 1) wifi; pause;; 2) chrome gpu; pause;; 6) chrome cpu; pause;; 7) command -v yurt-remote >/dev/null && get_chrome && yurt-remote; pause;; 3) echo "Measuring, keep the video playing..."; sudo yurt-measure video > /tmp/video.txt; head -8 /tmp/video.txt; pause;; 4) sound; pause;;
     5) sudo systemctl reboot; exit;; 0) sudo -n systemctl poweroff 2>/dev/null; exit 0;; *) echo "Type a number from the list.";; esac
 done

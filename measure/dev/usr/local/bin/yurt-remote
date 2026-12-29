@@ -1,0 +1,12 @@
+#!/bin/bash
+# Developer images only: serves ~/yurt-work through Claude Code Remote Control, so a
+# session the owner approves can work on this test PC. After the first use it starts
+# again by itself after each boot, until ~/yurt-work/.autostart is deleted.
+export PATH=$HOME/.local/bin:$PATH BROWSER=yurt-browser; W=$HOME/yurt-work
+if ! command -v claude >/dev/null; then
+  echo "Installing Claude Code..."; curl -fsSL https://claude.ai/install.sh | bash || { echo "Could not install it. Is the internet connected?"; exit 1; }
+fi
+claude auth status >/dev/null 2>&1 || claude auth login || { echo "Sign-in did not finish."; exit 1; }
+mkdir -p "$W"; touch "$W/.autostart"; cd "$W" || exit 1
+for _ in 1 2 3 4 5 6 7 8 9 10; do curl -sI --max-time 5 https://claude.ai >/dev/null && break; sleep 3; done
+exec claude remote-control --name "Yurt OS test PC"

@@ -1,5 +1,6 @@
 #!/bin/bash
 # Builds the USB image of the Yurt OS measurement version. Usage (root): ./build.sh output.img [work directory]
+# DEV=1 adds the remote access tool from dev/ for test PCs.
 set -euo pipefail
 OUT=$(realpath -m "${1:?Usage: build.sh output.img}"); WORK=${2:-$(dirname "$OUT")/build}; B=$(cd "$(dirname "$0")" && pwd)
 ROOT=$WORK/root; MNT=$WORK/mnt; MIRROR=http://deb.debian.org/debian; LOOPS=()
@@ -30,11 +31,12 @@ fi
 # our files and settings
 grep -q '^yurt:' "$ROOT/etc/passwd" || { chroot "$ROOT" useradd -m -u 1000 -s /bin/bash -G video,input,render,audio,sudo yurt; chroot "$ROOT" passwd -q -d yurt; }
 tar -C "$B/overlay" --owner=0 --group=0 --mode=u+w,go-w -c . | tar -C "$ROOT" --no-overwrite-dir -x
+[ -z "${DEV:-}" ] || cp "$B"/dev/usr/local/bin/* "$ROOT/usr/local/bin/"  # see dev/
 chroot "$ROOT" chown -R yurt:yurt /home/yurt; chmod 440 "$ROOT/etc/sudoers.d/yurt"
 echo yurt > "$ROOT/etc/hostname"; printf '127.0.0.1 localhost yurt\n' > "$ROOT/etc/hosts"; echo LANG=C.UTF-8 > "$ROOT/etc/default/locale"
 ln -sf /usr/share/zoneinfo/Etc/UTC "$ROOT/etc/localtime"; ln -sf ../run/systemd/resolve/stub-resolv.conf "$ROOT/etc/resolv.conf"
 : > "$ROOT/etc/machine-id"; mkdir -p "$ROOT/yurt"
-chroot "$ROOT" systemctl -q enable systemd-networkd systemd-resolved systemd-timesyncd iwd
+chroot "$ROOT" systemctl -q enable yurt-grow systemd-networkd systemd-resolved systemd-timesyncd iwd
 chroot "$ROOT" systemctl -q disable apt-daily.timer apt-daily-upgrade.timer systemd-networkd-wait-online.service 2>/dev/null || true
 # not needed at idle: the audio filter example; PulseAudio support starts through its socket when an app asks
 chroot "$ROOT" systemctl -q --global disable filter-chain.service pipewire-pulse.service

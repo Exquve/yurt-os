@@ -5,7 +5,7 @@ set -u
 [ -s "${1:-}" ] || { echo "No image: ${1:-}"; exit 1; }
 I=$1; MODE=$2; T=${3:-$(mktemp -d)}; mkdir -p "$T"; H=0
 check(){ if [ "$2" = "$3" ]; then echo "ok ($MODE): $1"; else echo "FAIL ($MODE): $1 (expected $3, got $2)"; H=1; fi; }
-cp --sparse=always "$I" "$T/usb.img"
+cp --sparse=always "$I" "$T/usb.img"; truncate -s +1G "$T/usb.img"  # a drive larger than the image
 # internal disk that looks like it holds Windows and a swap partition
 rm -f "$T/disk.img"; truncate -s 300M "$T/disk.img"; sgdisk -n1:0:+200M -t1:0700 -n2:0:0 -t2:8200 "$T/disk.img" >/dev/null
 mkfs.ext4 -q -F -E offset=1048576 -L Windows "$T/disk.img" 200M; mkswap -q -o $((201*1048576)) "$T/disk.img" 2>/dev/null
@@ -28,5 +28,8 @@ for t in 1 ret; do mon "sendkey $t"; done; sleep 6; mon "screendump $T/screen2.p
 check "report written" "$([ -s "$T/report.txt" ] && echo yes)" yes
 check "internal disk untouched" "$(sha256sum < "$T/disk.img")" "$before"
 check "swap only on the USB drive" "$(awk '/^SwapTotal/{print int($2/1024+1)}' "$T/report.txt" 2>/dev/null)" 512
+P5=$(sgdisk -i5 "$T/usb.img"); fs=$(dumpe2fs -h "$T/usb.img?offset=$(($(awk '/First sector/{print $3}' <<<"$P5")*512))" 2>/dev/null | awk '/^Block count/{c=$3}/^Block size/{print c*$3/1048576}')
+old=$(( $(sgdisk -i5 "$I" | awk '/^Partition size/{print $3}') / 2048 ))
+check "file system grew to fill the drive" "$(awk -v a="$fs" -v b="$old" 'BEGIN{print (a>b+900)?"yes":"no: " a " MB, was " b}')" yes
 check "shut down from the menu" "$off" yes
 exit $H

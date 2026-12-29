@@ -40,6 +40,8 @@ cd measure
 ./build.sh ../out/yurt-measure.img
 ```
 
+`DEV=1 ./build.sh ...` adds a menu entry that lets the owner connect a test PC to their own Claude Code account through Remote Control. It gives the approved session full control of the test system, so normal images do not include it.
+
 ### Tests
 
 ```bash
