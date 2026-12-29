@@ -7,6 +7,8 @@ my ($mode, $secs, $q, $vid) = (@ARGV, (undef) x 4); $secs ||= 45; $q ||= 'hd720'
 my %flags = (default => [], gpu => ['--enable-features=AcceleratedVideoDecodeLinuxGL'], cpu => ['--disable-accelerated-video-decode']);
 die "Usage: youtube.pl default|gpu|cpu [seconds] [quality] [video id]\n" unless $mode && $flags{$mode} && $vid =~ /^[\w-]+$/ && $q =~ /^\w+$/;
 my $bin = $ENV{CHROME} || 'google-chrome-stable'; my $dir = tempdir("yurt-yt-XXXX", TMPDIR => 1, CLEANUP => 1); my $port = 9300 + $$ % 500;
+# DOH=https://dns.google/dns-query makes only this Chrome use another DNS server than the system
+if (my $doh = $ENV{DOH}) { mkdir "$dir/profile"; open my $f, '>', "$dir/profile/Local State"; print $f qq({"dns_over_https":{"mode":"secure","templates":"$doh"}}); close $f }
 my $pid = fork // die; if (!$pid) { setpgrp; open STDOUT, '>', "$dir/log"; open STDERR, '>&', \*STDOUT;
   exec $bin, '--no-first-run', "--user-data-dir=$dir/profile", "--remote-debugging-port=$port", '--autoplay-policy=no-user-gesture-required', '--enable-logging=stderr',
     @{$flags{$mode}}, split(' ', $ENV{CHROME_ARGS} // '--ozone-platform=wayland'), 'about:blank' or exit 1 }
