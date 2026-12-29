@@ -99,7 +99,7 @@ Starts when a game goes full screen, or by hand. The bar and panels are unloaded
 ## 12. Order of work
 1. USB measurement image (done)
 2. **Bar and pill** (done)
-3. Menu, control panel, calendar, lock screen
+3. Menu, control panel, calendar, lock screen (written; joining a Wi-Fi network still to be tested on a real card)
 4. Tasks, Settings, Files
 5. Suspending apps, modules, Game mode, NVIDIA
 6. Installer, updates, rollback

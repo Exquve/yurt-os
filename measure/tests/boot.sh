@@ -22,6 +22,8 @@ mon(){ python3 -c 'import socket,sys,time;s=socket.socket(socket.AF_UNIX);s.conn
 report(){ mcopy -n -i "$T/usb.img@@$((66*1048576))" ::report-1.txt "$T/report.txt" 2>/dev/null; }
 for ((i=0;i<${TRIES:-85};i++)); do sleep 3; kill -0 $Q 2>/dev/null || break; report && break; done
 sleep 25; mon "screendump $T/screen.ppm"
+# lock with Super+L, unlock with Enter (this image has no password); the menu below only works when it is open again
+mon "sendkey meta_l-l"; sleep 8; mon "screendump $T/lock.ppm"; mon "sendkey ret"; sleep 8
 # menu: 1 (Wi-Fi, no card in this machine), Enter, then 0 (shut down)
 for t in 1 ret; do mon "sendkey $t"; done; sleep 6; mon "screendump $T/screen2.ppm"; for t in ret 0 ret; do mon "sendkey $t"; done; off=no
  for ((i=0;i<20;i++)); do kill -0 $Q 2>/dev/null || { off=yes; break; }; sleep 2; done; kill $Q 2>/dev/null; wait $Q 2>/dev/null
