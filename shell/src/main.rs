@@ -9,6 +9,7 @@ mod files;
 mod icons;
 mod lang;
 mod lock;
+mod modules;
 mod motion;
 mod night;
 mod settings;

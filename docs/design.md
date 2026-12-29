@@ -74,7 +74,7 @@ These figures come from a virtual machine, without a graphics driver. The first 
 - **Modules:** Game mode, Bluetooth, screenshots. Later: TV mode and modules by others.
 
 ## 9. Game mode (module, not installed by default)
-Starts when a game goes full screen, or by hand. The bar and panels are unloaded, other apps sleep, power switches to "Performance", updates wait. Everything returns when the game closes.
+Starts when a game goes full screen, or by hand. A game is a program whose menu entry says so, or one from Steam. The bar is hidden, other apps sleep (with one screen only, so a chat on a second screen goes on), notifications wait, power switches to "Performance", updates wait. Everything returns when the game closes.
 
 **Controller (module inside Game mode, not installed by default):** the first target is the PS5 DualSense. The pill shows the connection and the battery level. Planned for after the first release.
 
@@ -103,7 +103,7 @@ Starts when a game goes full screen, or by hand. The bar and panels are unloaded
 2. **Bar and pill** (done)
 3. Menu, control panel, calendar, lock screen (written; joining a Wi-Fi network still to be tested on a real card)
 4. Tasks, Settings, Files (done; tested on the 2011 laptop)
-5. Suspending apps (done; to be tested on a real PC), modules, Game mode, NVIDIA
+5. Suspending apps (done), modules and Game mode (written; full speed to be tested on a real PC), NVIDIA
 6. Installer, updates, rollback
 7. App installer
 8. Testing and first release

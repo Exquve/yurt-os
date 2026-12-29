@@ -9,6 +9,8 @@
     <keybind key="W-e"><action name="Execute" command="yurt-shell files"/></keybind>
     <keybind key="W-i"><action name="Execute" command="yurt-shell settings"/></keybind>
     <keybind key="C-S-Escape"><action name="Execute" command="yurt-shell tasks"/></keybind>
+    <keybind key="Print"><action name="Execute" command="yurt-shell screenshot"/></keybind>
+    <keybind key="S-Print"><action name="Execute" command="yurt-shell screenshot area"/></keybind>
     <keybind key="W-l"><action name="Execute" command="yurt-shell lock"/></keybind>
     <keybind key="XF86AudioRaiseVolume"><action name="Execute" command="yurt-shell volume up"/></keybind>
     <keybind key="XF86AudioLowerVolume"><action name="Execute" command="yurt-shell volume down"/></keybind>

@@ -35,6 +35,17 @@ It also contains the three apps every desktop needs:
 
 An app whose windows are all minimised sleeps after a minute: it uses no CPU, and its memory is compressed when RAM is short. An app that plays sound, uses the network or the disk, works, or holds copied text stays awake. So do terminals. A sleeping app cannot show notifications; choose the apps that must stay awake in Settings > Apps.
 
+### Modules
+
+Settings > Modules adds and removes optional parts. A module that is not added is not on the disk.
+
+| Module | What it does | Disk |
+|---|---|---|
+| Game mode | while a game fills the only screen, other apps sleep, notifications wait and the processor runs at full speed | 36 MB |
+| Screenshots | Print: the whole screen; Shift+Print: a part of it | 1 MB |
+
+A module is a short file in `measure/overlay/usr/share/yurt/modules` that names Debian packages. Removing it takes away what it brought, except packages that something else needs by then.
+
 Files never writes over an existing file: a name that is taken gets a number. Deleting moves to the trash; only the trash can delete for good, and it asks twice.
 
 A closed panel or app uses no memory. Volume and brightness keys and the shortcuts above run `yurt-shell` commands; `yurt-shell help` lists them. The shell draws by itself without a UI toolkit, and does nothing while nothing changes. In our tests it used under 6 MB of RAM.
@@ -59,6 +70,7 @@ Settings are in `~/.config/yurt/shell.conf`, one `key = value` per line:
 | `tasks` | `simple` (default), `advanced` |
 | `sleep` | `on` (default), `off`: minimised apps sleep |
 | `awake` | apps that never sleep, such as `google-chrome` |
+| `game` | `on` (default), `off`: Game mode starts by itself |
 | `pins` | apps always shown, such as `google-chrome,foot` |
 | `indicators` | what the right side shows: `volume,wifi,battery` |
 
@@ -98,10 +110,12 @@ measure/tests/measure.sh                              # measurement program, fak
 measure/tests/menu.sh                                 # desktop start and menu
 sudo measure/tests/boot.sh out/yurt-measure.img bios  # boots in QEMU; also: uefi
 sudo measure/tests/sleep.sh out/yurt-measure.img      # minimised apps sleep, busy ones do not
+sudo measure/tests/modules.sh BUILD/root              # adds and removes every module in a copy of the system
+sudo measure/tests/game.sh out/yurt-measure.img       # modules without a password, Game mode
 sudo measure/tests/wifi.sh out/yurt-measure.img       # joins a virtual access point
 ```
 
-The last three need `qemu-system-x86` and `ovmf`.
+The tests that boot the image need `qemu-system-x86` and `ovmf`.
 
 ### Security
 

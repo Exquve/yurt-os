@@ -101,7 +101,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
             crate::sleep::start(&crate::apps::find(id, "en").ok_or(format!("no app named {id}"))?, None);
             Ok(())
         }
+        ["screenshot"] => crate::modules::screenshot(false),
+        ["screenshot", "area"] => crate::modules::screenshot(true),
         ["awake"] => {
+            crate::modules::full_speed(false);
             crate::sleep::wake_all();
             Ok(())
         }
@@ -109,7 +112,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         ["lock-screen"] => crate::lock::screen(),
         ["power", "off"] => power("poweroff"),
         ["power", "restart"] => power("reboot"),
-        _ => Err("Usage: yurt-shell [volume up|down|mute|read|set N] [light up|down|set N] [open menu|control|day] [power off|restart] [lock] [tasks|settings|files [folder]] [wallpaper] [start APP] [awake]".into()),
+        _ => Err("Usage: yurt-shell [volume up|down|mute|read|set N] [light up|down|set N] [open menu|control|day] [power off|restart] [lock] [tasks|settings|files [folder]] [wallpaper] [screenshot [area]] [start APP] [awake]".into()),
     }
 }
 

@@ -1,6 +1,6 @@
 //! Settings. Every change is saved at once and the desktop follows.
 use crate::{
-    config::{self, Config, Style, WALLPAPER}, control, draw::{Color, Photo, Rect, Weight}, icons, lang::{LANG_DIR, Lang},
+    config::{self, Config, Style, WALLPAPER}, control, draw::{Color, Photo, Rect, Weight}, icons, lang::{LANG_DIR, Lang}, modules::{self, Module, State},
     system, window::{App, CARD, Cx, Keysym, Ui, Wake, reload},
 };
 use std::{fs, path::PathBuf, process::{Command, Stdio}, sync::mpsc::{Receiver, channel}, time::{Duration, Instant}};
@@ -13,6 +13,7 @@ pub enum Page {
     Internet,
     Notes,
     Apps,
+    Modules,
     Language,
     Time,
     About,
@@ -32,6 +33,7 @@ pub enum Act {
     Zone(String),
     Networks,
     Sleeps(String),
+    Module(String, bool),
 }
 
 struct Output {
@@ -44,6 +46,7 @@ enum News {
     Photo(String, Option<Photo>),
     Sound(Option<(u32, bool)>, Vec<Output>),
     Zone(bool),
+    Module(String, State),
 }
 
 pub struct Settings {
@@ -64,6 +67,9 @@ pub struct Settings {
     about: Vec<(&'static str, String)>,
     /// Apps that can sleep: id and name
     apps: Vec<(String, String)>,
+    modules: Vec<Module>,
+    /// The module that is being added or removed, or what came of it
+    change: Option<(String, State)>,
     news: (std::sync::mpsc::Sender<News>, Receiver<News>),
 }
 
@@ -140,7 +146,7 @@ impl Settings {
         languages.sort();
         Settings {
             page: Page::Look, config: Config::load(), pictures: vec![], asked: false, volume: None, outputs: vec![], light: None, languages,
-            zones: vec![], zone: String::new(), input: String::new(), failed: false, next_set: Instant::now(), pending: None, about: vec![], apps: vec![], news: channel(),
+            zones: vec![], zone: String::new(), input: String::new(), failed: false, next_set: Instant::now(), pending: None, about: vec![], apps: vec![], modules: vec![], change: None, news: channel(),
         }
     }
 
@@ -174,6 +180,11 @@ impl Settings {
                 self.zone = fs::read_link("/etc/localtime").ok().and_then(|p| Some(p.to_str()?.split("zoneinfo/").nth(1)?.trim_start_matches("Etc/").to_string())).unwrap_or("UTC".into());
             }
             Page::Apps => self.apps = crate::apps::all(&self.config.language).into_iter().filter(|a| !a.terminal && !a.id.starts_with("yurt-")).map(|a| (a.id, a.name)).collect(),
+            Page::Modules => {
+                self.modules = modules::all();
+                // one that was started before this window was opened
+                self.change = self.change.take().or(modules::state().filter(|s| matches!(s.1, State::Working(_))));
+            }
             Page::About => self.about = about(),
             _ => {}
         }
@@ -205,6 +216,10 @@ impl Settings {
         self.failed = config::save(k, v).map_err(|e| eprintln!("yurt-shell: {e}")).is_err();
         self.config = Config::load();
         reload();
+    }
+
+    fn working(&self) -> bool {
+        matches!(self.change, Some((_, State::Working(_))))
     }
 
     fn found(&self) -> Vec<&String> {
@@ -249,13 +264,26 @@ impl App for Settings {
         "Settings"
     }
     fn every(&self) -> Option<Duration> {
-        self.pending.map(|_| Duration::from_millis(100)).or((self.page == Page::Look && !self.asked).then_some(Duration::from_millis(1)))
+        self.pending.map(|_| Duration::from_millis(100)).or(self.working().then_some(Duration::from_millis(400))).or((self.page == Page::Look && !self.asked).then_some(Duration::from_millis(1)))
     }
     fn tick(&mut self, cx: &mut Cx) -> bool {
         if !self.asked {
             self.pictures(cx, 158, 100);
         }
         self.slow_set();
+        if self.working() {
+            let s = modules::state();
+            if let (Some((id, old)), Some((i, new))) = (&mut self.change, s)
+                && *id == i
+                && *old != new
+                // before the helper starts, the file still tells of the last change
+                && (matches!(new, State::Working(_)) || *old != State::Working(1))
+            {
+                *old = new;
+                self.modules = modules::all();
+                return true;
+            }
+        }
         false
     }
     fn woke(&mut self, _: &mut Cx) {
@@ -267,6 +295,10 @@ impl App for Settings {
                     }
                 }
                 News::Sound(v, o) => (self.volume, self.outputs) = (v, o),
+                News::Module(id, s) => {
+                    self.change = Some((id, s));
+                    self.modules = modules::all();
+                }
                 News::Zone(ok) => {
                     self.failed = !ok;
                     reload();
@@ -283,7 +315,7 @@ impl App for Settings {
         let mut y = 80.0;
         for (icon, name, p) in [
             (icons::PICTURE, l.t("Appearance"), Page::Look), (icons::SCREEN, l.t("Screen"), Page::Screen), (icons::VOLUME, l.t("Sound"), Page::Sound),
-            (icons::GLOBE, l.t("Internet"), Page::Internet), (icons::BELL, l.t("Notifications"), Page::Notes), (icons::GRID, l.t("Apps"), Page::Apps), (icons::DOCUMENT, l.t("Language"), Page::Language),
+            (icons::GLOBE, l.t("Internet"), Page::Internet), (icons::BELL, l.t("Notifications"), Page::Notes), (icons::GRID, l.t("Apps"), Page::Apps), (icons::MODULES, l.t("Modules"), Page::Modules), (icons::DOCUMENT, l.t("Language"), Page::Language),
             (icons::CLOCK, l.t("Time"), Page::Time), (icons::INFO, l.t("About"), Page::About),
         ] {
             let (r, on) = (Rect::new(20.0, y, 236.0, 46.0), p == self.page);
@@ -403,6 +435,33 @@ impl App for Settings {
                     }
                 }
             }
+            Page::Modules => {
+                ui.text(l.t("A module you do not add takes no disk space and no memory"), Weight::Regular, 14.0, x, y + 6.0, Color::SOFT);
+                y += 30.0;
+                let busy = self.working();
+                for m in &self.modules {
+                    if m.inside.as_ref().is_some_and(|i| self.modules.iter().any(|o| o.id == *i && !o.here)) {
+                        continue;
+                    }
+                    let now = self.change.as_ref().filter(|c| c.0 == m.id).map(|c| &c.1);
+                    let about = match now {
+                        Some(State::Working(n)) => format!("{} {n}%", l.t(if m.here { "Removing…" } else { "Adding…" })),
+                        Some(State::Failed(why)) if why == "internet" => l.t("No internet connection").into(),
+                        Some(State::Failed(_)) => l.t("This could not be changed").into(),
+                        _ => l.t(&m.about).to_string(),
+                    };
+                    let (mid, next) = line(ui, y, l.t(&m.name), &about, 160.0);
+                    if !busy {
+                        ui.right(&format!("{} MB", m.disk.max(1)), Weight::Regular, 14.0, right - 72.0, mid, Color::SOFT);
+                        ui.switch(m.here, right, mid, Act::Module(m.id.clone(), !m.here));
+                    } else if let Some(State::Working(n)) = now {
+                        let r = Rect::new(right - 120.0, mid - 2.0, 120.0, 4.0);
+                        ui.round(r, 2.0, Color::PALE);
+                        ui.round(Rect { w: 1.2 * *n as f32, ..r }, 2.0, Color::TEXT);
+                    }
+                    y = next;
+                }
+            }
             Page::Language => {
                 for (code, name) in &self.languages {
                     y = pick(ui, y, right, name, "", *code == c.language, Act::Language(code.clone()));
@@ -470,6 +529,12 @@ impl App for Settings {
                 let mut v = self.config.awake.clone();
                 if v.contains(&id) { v.retain(|a| *a != id) } else { v.push(id) }
                 self.set("awake", &v.join(","));
+            }
+            Act::Module(id, add) => {
+                if !self.working() {
+                    self.change = Some((id.clone(), State::Working(1)));
+                    self.beside(cx, move || News::Module(id.clone(), modules::change(&id, add)));
+                }
             }
             Act::Mute => {
                 output("wpctl", &["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"]);

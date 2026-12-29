@@ -1,0 +1,9 @@
+[Unit]
+Description=Yurt OS module: %i
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/yurt/yurt-module %i
+# never stopped halfway through dpkg
+TimeoutStartSec=infinity

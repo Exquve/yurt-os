@@ -11,6 +11,7 @@ pub struct App {
     pub listed: bool,
     /// Work in a terminal can wait silently for hours: it never sleeps
     pub terminal: bool,
+    pub game: bool,
 }
 
 fn data_dirs() -> Vec<PathBuf> {
@@ -64,6 +65,7 @@ pub fn parse(id: &str, text: &str, lang: &str) -> Option<App> {
         exec,
         icon: get("Icon").unwrap_or(id).into(),
         terminal: get("Terminal") == Some("true") || get("Categories").is_some_and(|c| c.split(';').any(|c| c == "TerminalEmulator")),
+        game: get("Categories").is_some_and(|c| c.split(';').any(|c| c == "Game")),
         listed: get("NoDisplay") != Some("true") && get("OnlyShowIn").is_none_or(|o| o.split(';').any(|d| d == "Yurt")),
     })
 }

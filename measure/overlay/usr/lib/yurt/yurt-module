@@ -1,0 +1,57 @@
+#!/bin/bash
+# Adds or removes a module: yurt-module add-NAME | remove-NAME. Runs as root, started by yurt-module@.service.
+# Progress for Settings is in /run/yurt/module: "NAME PERCENT", "NAME done" or "NAME failed REASON".
+set -u; export DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8
+[[ ${1:-} =~ ^(add|remove)-([a-z0-9]+)$ ]] || { echo "usage: yurt-module add-NAME | remove-NAME"; exit 2; }
+WHAT=${BASH_REMATCH[1]} NAME=${BASH_REMATCH[2]}; LIST=/usr/share/yurt/modules HAVE=/var/lib/yurt/modules
+[ -f "$LIST/$NAME.conf" ] || { echo "no module named $NAME"; exit 2; }
+mkdir -p /run/yurt "$HAVE"; exec 9> /run/yurt/lock; flock 9
+get(){ sed -n "s/^$2 *= *//p" "$LIST/$1.conf"; }
+say(){ echo "$NAME $*" > /run/yurt/module.new; mv /run/yurt/module.new /run/yurt/module; }
+fail(){ echo "$NAME: $1"; say "failed $1"; exit 1; }
+# percent, from apt's own messages; the first number is the start, the second the share of the whole
+follow(){ while IFS=: read -r kind _ percent _; do case $kind in dlstatus|pmstatus) percent=${percent%.*}; [[ $percent =~ ^[0-9]+$ ]] && if [ "$kind" = dlstatus ]; then say $((10 + percent * 4 / 10)); else say $((50 + percent / 2)); fi;; esac; done; }
+apt(){ apt-get -y -q -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confold "$@"; }
+work(){ apt -o APT::Status-Fd=3 "$@" 3>&1 >/run/yurt/module.log 2>&1 9>&- | follow; return "${PIPESTATUS[0]}"; }
+present(){ dpkg-query -W -f '${db:Status-Status} ${Package}\n' 2>/dev/null | sed -n 's/^installed //p' | sort -u; }
+
+add(){
+  local m=$1 up before; [ -e "$HAVE/$m" ] && return
+  up=$(get "$m" inside); [ -z "$up" ] || add "$up"
+  read -ra packages <<< "$(get "$m" packages)"
+  before=$(present); printf '%s\n' "$before" > "$HAVE/.before-$m"
+  if ! work install --no-install-recommends "${packages[@]}"; then
+    remember "$m"; drop "$m"; fail "install"
+  fi
+  remember "$m"; for s in $(get "$m" disable); do systemctl -q disable --now "$s"; done
+  touch "$HAVE/$m"
+}
+# what this module brought: only that is taken away again
+remember(){ comm -13 "$HAVE/.before-$1" <(present) > "$HAVE/.packages-$1"; rm -f "$HAVE/.before-$1"; }
+drop(){
+  local m=$1 gone keep; mapfile -t gone < "$HAVE/.packages-$m"
+  # something else may need them by now: those stay, and leave with the last program that needs them
+  while [ ${#gone[@]} -gt 0 ]; do
+    keep=$(apt-get -s purge "${gone[@]}" 2>/dev/null | awk '/^(Purg|Remv)/{print $2}' | sort -u | comm -23 - <(printf '%s\n' "${gone[@]}" | sort -u))
+    [ -z "$keep" ] && break
+    local next=(); for p in "${gone[@]}"; do
+      if apt-get -s purge "$p" 2>/dev/null | awk '/^(Purg|Remv)/{print $2}' | sort -u | comm -23 - <(printf '%s\n' "${gone[@]}" | sort -u) | grep -q .; then apt-mark -q auto "$p" > /dev/null; else next+=("$p"); fi
+    done
+    [ ${#next[@]} -lt ${#gone[@]} ] || return 1; gone=("${next[@]}")
+  done
+  [ ${#gone[@]} -eq 0 ] || work purge "${gone[@]}" || return 1
+  rm -f "$HAVE/.packages-$m" "$HAVE/$m"
+}
+remove(){
+  local m=$1 c; [ -e "$HAVE/$m" ] || return 0
+  for c in "$LIST"/*.conf; do c=$(basename "$c" .conf); [ "$(get "$c" inside)" != "$m" ] || remove "$c"; done
+  drop "$m" || fail "remove"
+}
+
+say 1; dpkg --configure -a > /run/yurt/module.log 2>&1 9>&- || fail "dpkg"
+if [ "$WHAT" = add ]; then
+  # a day old list of packages is good enough
+  if [ -z "$(find /var/lib/apt/lists -maxdepth 1 -name '*Packages*' -mmin -1440 2>/dev/null | head -1)" ]; then say 3; apt update -o APT::Update::Error-Mode=any > /run/yurt/module.log 2>&1 9>&- || fail "internet"; fi
+  say 10; add "$NAME"; apt-get clean
+else remove "$NAME"; fi
+say "done"

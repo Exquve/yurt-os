@@ -25,6 +25,8 @@ pub struct Config {
     /// Minimised apps sleep, except those in `awake`
     pub sleep: bool,
     pub awake: Vec<String>,
+    /// Game mode starts by itself, when its module is installed
+    pub game: bool,
     /// Tasks opens with graphs
     pub advanced: bool,
 }
@@ -56,6 +58,7 @@ impl Config {
             night: false,
             sleep: true,
             awake: vec![],
+            game: true,
             advanced: false,
         };
         for (k, v) in pairs(text) {
@@ -71,6 +74,7 @@ impl Config {
                 "language" => c.language = v.into(),
                 "pins" => c.pins = list(v),
                 "awake" => c.awake = list(v),
+                "game" => c.game = v != "off",
                 "sleep" => c.sleep = v != "off",
                 "indicators" => {
                     let on = |n| v.split(',').any(|x| x.trim() == n);

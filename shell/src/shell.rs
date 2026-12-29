@@ -134,6 +134,8 @@ pub struct Shell {
     gamma: Option<ZwlrGammaControlManagerV1>,
     nights: Vec<ZwlrGammaControlV1>,
     sleep: Sleep,
+    /// The game that fills the screen
+    gaming: Option<String>,
     /// The app that holds the copied text
     pub copied: Option<String>,
     clips: Option<ZwlrDataControlManagerV1>,
@@ -217,6 +219,7 @@ pub fn run() -> Result<(), String> {
         gamma: globals.bind(&qh, 1..=1, Night).ok(),
         nights: vec![],
         sleep: Sleep::default(),
+        gaming: None,
         copied: None,
         clips: globals.bind(&qh, 1..=2, Clip).ok(),
         clip: None,
@@ -224,6 +227,7 @@ pub fn run() -> Result<(), String> {
         next_set: now,
     };
     s.quiet = s.config.quiet;
+    crate::modules::full_speed(false);
     sleep::wake_all(); // left over from a crash
     s.pin_apps();
     s.open_layer(&qh);
@@ -336,13 +340,24 @@ impl Shell {
             return Default::default();
         }
         let awake = |id: &str| id.starts_with("yurt-") || self.copied.as_deref() == Some(id) || self.config.awake.iter().any(|a| a == id);
+        // with one screen, a game hides everything else
+        let alone = self.gaming.as_ref().filter(|_| self.outputs.outputs().count() == 1);
         self.windows
             .iter()
             .map(|w| &w.app)
-            .filter(|id| !awake(id) && self.windows.iter().all(|w| w.app != **id || w.minimised))
+            .filter(|id| !awake(id) && (alone.is_some_and(|g| g != *id) || self.windows.iter().all(|w| w.app != **id || w.minimised)))
             .filter(|id| self.items.iter().any(|i| i.id.eq_ignore_ascii_case(id) && i.app.as_ref().is_some_and(|a| !a.terminal)))
             .cloned()
             .collect()
+    }
+    /// Game mode: only for a program that is known to be a game, a film in full screen is none.
+    fn look_for_game(&mut self) {
+        let is_game = |id: &str| id.starts_with("steam_app_") || id == "gamescope" || self.items.iter().any(|i| i.id.eq_ignore_ascii_case(id) && i.app.as_ref().is_some_and(|a| a.game));
+        let now = self.windows.iter().find(|w| w.active && w.full && self.config.game && is_game(&w.app)).map(|w| w.app.clone()).filter(|_| crate::modules::here("game"));
+        if now.is_some() != self.gaming.is_some() {
+            crate::modules::full_speed(now.is_some());
+        }
+        self.gaming = now;
     }
     fn count_windows(&mut self) {
         for i in &mut self.items {
@@ -365,6 +380,7 @@ impl Shell {
         for i in &mut self.items {
             i.show.to(1.0);
         }
+        self.look_for_game();
         let hidden = self.hidden();
         self.sleep.wake_others(&hidden);
         self.dirty = true;
@@ -477,7 +493,7 @@ impl Shell {
                 }
                 let n = system::now();
                 self.past.push((format!("{:02}:{:02}", n.hour, n.minute), note.clone()));
-                if self.quiet {
+                if self.quiet || self.gaming.is_some() {
                     return;
                 }
                 let v = (View::Note { note, icon: None }, None);
