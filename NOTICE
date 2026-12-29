@@ -1,0 +1,16 @@
+Yurt OS
+Copyright (C) 2026 The Yurt OS contributors
+
+Yurt OS is free software: you can redistribute it and/or modify it under the
+terms of the GNU General Public License, version 3, as published by the Free
+Software Foundation. The full text is in the LICENSE file. It is distributed
+WITHOUT ANY WARRANTY.
+
+Additional term under section 7(b) of the GNU GPL version 3:
+
+  Modified versions and works based on Yurt OS must preserve the notice
+  "Based on Yurt OS" in the Appropriate Legal Notices they display. In a
+  graphical system that is the About page of its settings.
+
+Images built from this repository also contain Debian packages, which keep
+their own licenses.

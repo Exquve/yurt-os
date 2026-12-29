@@ -1,0 +1,50 @@
+#!/bin/bash
+# Yurt OS measurement program. Usage: yurt-measure [idle|video]
+set -u
+K=${YURT_ROOT:-}; C=${YURT_OUT:-/yurt}; MODE=${1:-idle}
+SHELL_MB=25; LIMIT=250
+mi(){ awk -v a="$1:" '$1==a{print int($2/1024)}' "$K/proc/meminfo"; }
+used(){ awk '/^MemTotal:/{t=$2}/^MemAvailable:/{a=$2}END{printf "%.0f",(t-a)/1024}' "$K/proc/meminfo"; }
+processes(){
+  local d p n
+  for d in "$K"/proc/[0-9]*; do
+    p=$(awk '/^Pss:/{print $2}' "$d/smaps_rollup" 2>/dev/null); [ "${p:-0}" -gt 500 ] || continue
+    n=$(cat "$d/comm" 2>/dev/null); case $n in yurt-measure|sudo|awk) continue;; esac
+    printf '%6d MB  %s\n' $(((p+512)/1024)) "$n"
+  done | sort -rn
+}
+hardware(){
+  echo "CPU: $(sed -n 's/^model name[^:]*: //p' "$K/proc/cpuinfo" 2>/dev/null | head -1)"
+  echo "Usable RAM: $(mi MemTotal) MB"
+  local s d; for s in "$K"/sys/class/drm/card*/device/uevent; do grep -q PCI_ID "$s" 2>/dev/null && echo "Graphics card: $(grep -E '^(DRIVER|PCI_ID)=' "$s" | tr '\n' ' ')"; done | sort -u
+  if grep -qE 'GL renderer: .*(llvmpipe|softpipe)' "$K/home/yurt/labwc.log" 2>/dev/null; then echo "Drawn by: CPU (the graphics driver did not work, so RAM does not reflect the real card)"
+  else echo "Drawn by: $(cat "$K/run/user/1000/renderer" 2>/dev/null || echo unknown)"; fi
+  grep -hoE 'GL renderer: .*' "$K/home/yurt/labwc.log" 2>/dev/null | tail -1
+  for s in "$K"/sys/class/drm/card*-*/status; do [ "$(cat "$s" 2>/dev/null)" = connected ] && d=${s%/status} && echo "Screen: ${d##*/} $(head -1 "$d/modes" 2>/dev/null)"; done
+  for s in "$K"/sys/class/net/*; do d=${s##*/}; [ "$d" != lo ] && [ -e "$s" ] && echo "Network: $d $([ -d "$s/wireless" ] && echo Wi-Fi) driver=$(basename "$(readlink "$s/device/driver" 2>/dev/null)" 2>/dev/null)"; done
+  echo "Sound card: $(sed -n 's/.*\]: //p' "$K/proc/asound/cards" 2>/dev/null | paste -sd, -)"
+  [ -n "$K" ] || { echo "Boot: $(systemd-analyze 2>/dev/null | head -1)"; echo "Missing firmware:"; dmesg 2>/dev/null | grep -iE 'firmware.*(fail|error)|failed to load' | sed 's/^/  /' | head -8; }
+}
+idle(){
+  local r t; r=$(used); t=$((r+SHELL_MB))
+  echo "RAM (idle): $r MB"
+  echo "With shell: $t MB  ($SHELL_MB MB added for the shell we have not written yet)"
+  if grep -q "^text console" "$K/run/user/1000/renderer" 2>/dev/null; then echo "RESULT: NOT MEASURED (the desktop did not start, the real number is higher)"
+  elif [ "$t" -le $LIMIT ]; then echo "RESULT: UNDER THE LIMIT ($LIMIT MB)"; else echo "RESULT: OVER THE LIMIT ($LIMIT MB)"; fi
+  echo; echo "RAM users:"; processes; echo; hardware; echo; echo "Memory details:"
+  grep -E '^(MemFree|MemAvailable|Buffers|Cached|Shmem|Unevictable|AnonPages|Slab|SUnreclaim|KernelStack|PageTables|VmallocUsed|Percpu|SwapTotal|SwapFree|Zswap):' "$K/proc/meminfo"
+}
+video(){
+  # CPU load and RAM over 30 seconds
+  local a b i en=0 r; a=$(head -1 "$K/proc/stat")
+  for ((i=0;i<${YURT_SECONDS:-30};i++)); do sleep 1; r=$(used); [ "$r" -gt "$en" ] && en=$r; done
+  b=$(head -1 "$K/proc/stat")
+  echo "Peak RAM during video: $en MB"
+  echo "$a $b" | awk '{n=NF/2;for(i=2;i<=n;i++){d=$(i+n)-$i;t+=d;if(i==5||i==6)b+=d}printf "CPU during video: %d%%\n",(t?100*(t-b)/t:0)}'
+  echo; hardware; echo; echo "Video formats the graphics card can decode:"; vainfo --display drm 2>/dev/null | grep -E 'VAEntrypointVLD' || echo "  none found"
+}
+case $MODE in idle|video) M=$( { echo "Yurt OS measurement ($MODE), $(date '+%Y-%m-%d %H:%M')"; echo; $MODE; } );; *) echo "Usage: yurt-measure [idle|video]" >&2; exit 2;; esac
+echo "$M"
+n=1; while [ -e "$C/report-$n.txt" ]; do n=$((n+1)); done
+if [ -d "$C" ] && { echo "$M" | sed 's/$/\r/' > "$C/report-$n.txt"; } 2>/dev/null; then sync; echo; echo "Saved to the YURT-REPORT partition of the USB drive, report-$n.txt"; else echo; echo "The report could not be saved. You can take a photo of this screen."; fi
+exit 0

@@ -1,0 +1,2 @@
+# Measurement image only: lets the menu measure without asking for a password
+yurt ALL=(ALL) NOPASSWD: ALL

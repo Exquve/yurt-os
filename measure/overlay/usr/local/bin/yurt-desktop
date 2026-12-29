@@ -1,0 +1,15 @@
+#!/bin/bash
+# Starts the desktop on the graphics card. If that fails, draws with the CPU; if that
+# fails too, measures on the text console. labwc's autostart file reports a successful
+# start by creating "desktop-started".
+R=${XDG_RUNTIME_DIR:-/tmp}; D=$R/renderer; L=$HOME/labwc.log; rm -f "$R/desktop-started"
+echo "graphics card" > "$D"
+labwc -V > "$L" 2>&1 && exit 0
+[ -e "$R/desktop-started" ] && exit 1
+echo "CPU (could not start on the graphics card)" > "$D"; mv "$L" "$L.gpu" 2>/dev/null
+WLR_RENDERER=pixman labwc -V > "$L" 2>&1 && exit 0
+[ -e "$R/desktop-started" ] && exit 1
+echo "text console (the desktop did not start)" > "$D"
+sudo setfont /usr/share/yurt/console.psf.gz 2>/dev/null; clear 2>/dev/null
+echo "The desktop did not start. Measuring anyway in one minute, please wait..."; tail -n 3 "$L" 2>/dev/null
+sleep "${YURT_WAIT:-60}"; sudo yurt-measure idle > "$R/measure.txt"; clear 2>/dev/null; exec yurt-menu

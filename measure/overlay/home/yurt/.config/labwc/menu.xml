@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<openbox_menu><menu id="root-menu" label="Yurt OS">
+<item label="Measurement menu"><action name="Execute" command="foot -e yurt-menu"/></item>
+</menu></openbox_menu>

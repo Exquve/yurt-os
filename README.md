@@ -1,1 +1,60 @@
-# yurt-os
+# Yurt OS
+
+A light desktop operating system for old and new PCs, based on Debian 13. Nothing you are not using should be running, so memory and CPU stay free for the app or game you open.
+
+> **Status: early development.** There is no desktop shell and no installer yet. What you can try today is the measurement image described below.
+
+## Goals
+
+- **At most 250 MB of RAM when idle**, one minute after boot, with the desktop visible and no app open.
+- Smooth on a 2011 Core i5 with 4 GB of RAM and a hard disk; clean enough for gaming on a new PC.
+- Our own desktop shell, written in Rust, using at most 25 MB.
+- Optional features are modules. A module you have not installed uses no disk space and no memory.
+- English by default. Turkish is the first additional language, chosen during installation.
+
+The full plan is in [docs/design.md](docs/design.md).
+
+## Measurement image
+
+A bootable USB image that measures how much memory the base system really uses on your PC. It does not mount or write to the computer's internal disks.
+
+**You need** a USB drive of 4 GB or more. Everything on it will be erased.
+
+1. Build the image (see below).
+2. Write it to the USB drive with [balenaEtcher](https://etcher.balena.io). Check the size of the drive you select.
+3. Boot the PC from the USB drive, usually with F12, F11, F9 or Esc at startup.
+4. When the desktop appears, leave the computer alone for one minute. The result opens by itself.
+5. Use the menu to test Wi-Fi, sound, and video in Chrome. Chrome is downloaded from Google only if you ask for it.
+
+Reports are saved to the `YURT-REPORT` partition of the USB drive as `report-1.txt`, `report-2.txt` and so on. If Windows offers to format the other partitions, cancel.
+
+If the screen stays black, choose the second entry in the boot menu.
+
+### Building
+
+On Debian or Ubuntu, as root:
+
+```bash
+apt install debootstrap gdisk dosfstools mtools python3
+cd measure
+./build.sh ../out/yurt-measure.img
+```
+
+### Tests
+
+```bash
+measure/tests/measure.sh                              # measurement program, fake /proc
+measure/tests/menu.sh                                 # desktop start and menu
+sudo measure/tests/boot.sh out/yurt-measure.img bios  # boots in QEMU; also: uefi
+sudo measure/tests/wifi.sh out/yurt-measure.img       # joins a virtual access point
+```
+
+The last two need `qemu-system-x86` and `ovmf`.
+
+### Security
+
+The measurement image logs in by itself and allows `sudo` without a password. Use it for measuring, not as a daily system.
+
+## License
+
+[GPL-3.0](LICENSE). Works based on Yurt OS must also keep the notice "Based on Yurt OS"; see [NOTICE](NOTICE).
