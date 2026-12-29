@@ -53,7 +53,7 @@ Windows and ready-made Linux desktops use a lot of memory even when idle. In Yur
 | zswap and disk swap | 3 |
 | **Total** | **194** |
 
-These figures come from a virtual machine, without a graphics driver. The first run on real hardware, a Core i5 laptop with Intel graphics, measured 221 MB without the shell, or **246 MB** with the 25 MB shell target added. That is under the limit with only 4 MB to spare, so trimming comes before new features: audio services, unused services, and the window manager's graphics memory.
+These figures come from a virtual machine, without a graphics driver. The first run on real hardware, a Core i5 laptop with Intel graphics, measured 221 MB without the shell at 1366x768, or **246 MB** with the 25 MB shell target added. That is under the limit with only 4 MB to spare, so trimming goes on: turning off an unused audio filter service and starting PulseAudio support only on demand saved about 3 MB in the virtual machine. About 46 MB of the measured figure is memory the kernel keeps free by itself.
 
 ## 7. Background apps
 - **Window closed:** the app quits.
@@ -109,5 +109,5 @@ Starts when a game goes full screen, or by hand. The bar and panels are unloaded
 ## 13. Still unknown
 - Idle memory at Full HD on real Intel graphics
 - Idle memory the NVIDIA driver needs on an RTX 50 series card
-- Whether Chrome can decode video on old Intel graphics
+- Why YouTube playback sometimes stops with an error on Intel HD 3000. That chip decodes H.264 but not VP9 or AV1
 - Behaviour on a real hard disk when memory demand is far beyond RAM

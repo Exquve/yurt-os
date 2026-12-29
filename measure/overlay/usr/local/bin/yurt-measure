@@ -6,11 +6,12 @@ SHELL_MB=25; LIMIT=250
 mi(){ awk -v a="$1:" '$1==a{print int($2/1024)}' "$K/proc/meminfo"; }
 used(){ awk '/^MemTotal:/{t=$2}/^MemAvailable:/{a=$2}END{printf "%.0f",(t-a)/1024}' "$K/proc/meminfo"; }
 processes(){
-  local d p n
+  local d p o n
   for d in "$K"/proc/[0-9]*; do
-    p=$(awk '/^Pss:/{print $2}' "$d/smaps_rollup" 2>/dev/null); [ "${p:-0}" -gt 500 ] || continue
+    # own = memory only this program holds back; the rest is file cache the kernel can drop
+    read -r p o < <(awk '/^Pss:/{p=$2}/^Pss_(Anon|Shmem):/{o+=$2}END{print p+0,o+0}' "$d/smaps_rollup" 2>/dev/null); [ "${p:-0}" -gt 500 ] || continue
     n=$(cat "$d/comm" 2>/dev/null); case $n in yurt-measure|sudo|awk) continue;; esac
-    printf '%6d MB  %s\n' $(((p+512)/1024)) "$n"
+    printf '%6d MB   own %5d MB  %s\n' $(((p+512)/1024)) $(((o+512)/1024)) "$n"
   done | sort -rn
 }
 hardware(){
@@ -33,6 +34,8 @@ idle(){
   elif [ "$t" -le $LIMIT ]; then echo "RESULT: UNDER THE LIMIT ($LIMIT MB)"; else echo "RESULT: OVER THE LIMIT ($LIMIT MB)"; fi
   echo; echo "RAM users:"; processes; echo; hardware; echo; echo "Memory details:"
   grep -E '^(MemFree|MemAvailable|Buffers|Cached|Shmem|Unevictable|AnonPages|Slab|SUnreclaim|KernelStack|PageTables|VmallocUsed|Percpu|SwapTotal|SwapFree|Zswap):' "$K/proc/meminfo"
+  # memory the kernel keeps free by itself; it counts as used in the result
+  [ -r "$K/proc/zoneinfo" ] && awk '/^ +low /{l+=$2}/protection:/{m=0;gsub(/[(),]/," ");for(i=2;i<=NF;i++)if($i>m)m=$i;p+=m}/^ +high /{h+=$2}END{printf "Kernel reserve: %d MB\n",(h+p+l)*4/1024}' "$K/proc/zoneinfo"
 }
 video(){
   # CPU load and RAM over 30 seconds

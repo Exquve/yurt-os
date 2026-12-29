@@ -15,4 +15,6 @@ c=$(run "$T/missing/dir"); check "$?" 0 "no crash when it cannot save"; check "$
 mkdir -p "$T/home/yurt" "$T/run/user/1000"; echo "GL renderer: llvmpipe (LLVM)" > "$T/home/yurt/labwc.log"; echo "graphics card" > "$T/run/user/1000/renderer"
 check "$(run)" "Drawn by: CPU" "software drawing is reported"
 echo "text console (the desktop did not start)" > "$T/run/user/1000/renderer"; check "$(run)" "RESULT: NOT MEASURED" "no verdict without a desktop"
+mkdir -p "$T/proc/42"; echo tester > "$T/proc/42/comm"; printf 'Pss: 20480 kB\nPss_Anon: 5120 kB\nPss_File: 14336 kB\nPss_Shmem: 1024 kB\n' > "$T/proc/42/smaps_rollup"
+check "$(run)" "    20 MB   own     6 MB  tester" "own memory is separate from file cache"
 exit $H

@@ -11,7 +11,7 @@ fake sudo <<'X'
 [ "$1" = yurt-measure ] && exec "$@"
 exit 0
 X
-fake curl <<<$'#!/bin/bash\nexit 0'
+fake pkill <<<$'#!/bin/bash\nexit 1'; fake curl <<<$'#!/bin/bash\nexit 0'
 fake labwc <<'X'
 #!/bin/bash
 echo "call ${WLR_RENDERER:-gpu}" >> "$CALLS"; [ "${WLR_RENDERER:-}" = pixman ]
@@ -35,5 +35,13 @@ c=$(printf '1\n1\nbadpass1\n\n0\n' | menu); check "$c" "1  Home net 2" "networks
 if grep -qF badpass1 <<<"$c"; then echo "FAIL: password shown"; H=1; else echo "ok: password not shown"; fi
 c=$(printf '1\n1\ngoodpass\n\n0\n' | menu); check "$c" "Connected, the internet works" "connects"; check "$(cat "$CALLS")" "connect Home net 2" "right network name"
 check "$(printf '1\n2\n\n\n0\n' | menu)" "Connected" "open network without a password"
+fake google-chrome-stable <<'X'
+#!/bin/bash
+echo "chrome $*" >> "$CALLS"; echo "a chrome message" >&2
+X
+printf '2\n\n6\n\n0\n' | menu >/dev/null; sleep 1
+check "$(grep chrome "$CALLS" | head -1)" "--enable-features=AcceleratedVideoDecodeLinuxGL" "Chrome with graphics card decoding"
+check "$(grep chrome "$CALLS" | tail -1)" "--disable-accelerated-video-decode" "Chrome with CPU decoding"
+check "$(cat "$T/chrome-gpu.txt")" "a chrome message" "log of the first mode"; check "$(cat "$T/chrome-cpu.txt")" "a chrome message" "log of the second mode"
 for n in 0 9 abc; do check "$(printf '1\n%s\n\n0\n' "$n" | menu)" "not in the list" "bad number: $n"; done
 exit $H

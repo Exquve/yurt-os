@@ -36,6 +36,9 @@ ln -sf /usr/share/zoneinfo/Etc/UTC "$ROOT/etc/localtime"; ln -sf ../run/systemd/
 : > "$ROOT/etc/machine-id"; mkdir -p "$ROOT/yurt"
 chroot "$ROOT" systemctl -q enable systemd-networkd systemd-resolved systemd-timesyncd iwd
 chroot "$ROOT" systemctl -q disable apt-daily.timer apt-daily-upgrade.timer systemd-networkd-wait-online.service 2>/dev/null || true
+# not needed at idle: the audio filter example; PulseAudio support starts through its socket when an app asks
+chroot "$ROOT" systemctl -q --global disable filter-chain.service pipewire-pulse.service
+chroot "$ROOT" systemctl -q --global enable pipewire-pulse.socket
 
 # image: BIOS boot, EFI, report, swap, root
 SIZE=$(($(du -sm "$ROOT" | cut -f1) + 1500)); rm -f "$OUT"; truncate -s $((SIZE + 720))M "$OUT"
