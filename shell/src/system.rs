@@ -42,7 +42,11 @@ pub fn battery_minutes(sys: &str) -> Option<u32> {
 
 /// The screen's brightness control: name, value now, highest value.
 pub fn light(sys: &str) -> Option<(String, u32, u32)> {
-    let e = fs::read_dir(format!("{sys}/class/backlight")).ok()?.flatten().next()?;
+    // a PC can offer several; the kernel's documentation says which one to prefer
+    let e = fs::read_dir(format!("{sys}/class/backlight")).ok()?.flatten().min_by_key(|e| {
+        let kind = fs::read_to_string(e.path().join("type")).unwrap_or_default();
+        (["firmware", "platform", "raw"].iter().position(|k| *k == kind.trim()).unwrap_or(3), e.file_name())
+    })?;
     let n = |f: &str| read(e.path().join(f))?.parse::<u32>().ok();
     Some((e.file_name().to_string_lossy().into_owned(), n("brightness")?, n("max_brightness")?.max(1)))
 }

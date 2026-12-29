@@ -140,21 +140,12 @@ fn gpu() -> Option<f32> {
     fs::read_dir("/sys/class/drm").ok()?.flatten().find_map(|e| read(e.path().join("device/gpu_busy_percent")).trim().parse().ok())
 }
 
-/// The program file behind a command name.
-fn program(name: &str) -> Option<PathBuf> {
-    if name.starts_with('/') {
-        return fs::canonicalize(name).ok();
-    }
-    std::env::var("PATH").unwrap_or("/usr/local/bin:/usr/bin:/bin".into()).split(':').find_map(|d| fs::canonicalize(format!("{d}/{name}")).ok())
-}
-
-/// Is this process part of the app? Large apps keep helpers in their own folder.
+/// Is this process part of the app?
 fn belongs(k: &Known, exe: &Path, word: Option<&str>) -> bool {
     if let Some(w) = &k.word {
         return exe == k.exe && word == Some(w);
     }
-    let shared = |d: &Path| matches!(d.to_str(), Some("/usr/bin" | "/bin" | "/usr/local/bin" | "/usr/games" | "/usr/lib" | "/usr/sbin"));
-    exe == k.exe || k.exe.parent().is_some_and(|d| !shared(d) && exe.starts_with(d))
+    exe == k.exe || apps::in_folder_of(&k.exe, exe)
 }
 
 impl Tasks {
@@ -166,7 +157,7 @@ impl Tasks {
                 let own = app.exec.first().is_some_and(|e| e.ends_with("yurt-shell"));
                 // an app that runs in the terminal is counted there
                 (app.exec.get(1).map(String::as_str) != Some("-e")).then_some(())?;
-                Some(Known { exe: program(app.exec.first()?)?, word: own.then(|| app.exec.get(1).cloned()).flatten(), app, icon: None })
+                Some(Known { exe: apps::program(app.exec.first()?)?, word: own.then(|| app.exec.get(1).cloned()).flatten(), app, icon: None })
             })
             .collect();
         let mut t = Tasks {

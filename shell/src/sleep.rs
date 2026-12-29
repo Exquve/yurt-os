@@ -28,6 +28,29 @@ fn groups(base: &Path, start: &str) -> Vec<PathBuf> {
     fs::read_dir(base).into_iter().flatten().flatten().filter(|e| e.file_name().to_str().is_some_and(|n| n.starts_with(start) && n.ends_with(".scope"))).map(|e| e.path()).collect()
 }
 
+/// The programs that run in a scope.
+fn programs(g: &Path) -> Vec<PathBuf> {
+    read(g.join("cgroup.procs")).lines().filter_map(|p| fs::read_link(format!("/proc/{p}/exe")).ok()).collect()
+}
+
+fn program(id: &str) -> Option<PathBuf> {
+    apps::find(id, "en").and_then(|a| apps::program(a.exec.first()?))
+}
+
+/// Every scope of an app. Browsers such as Chrome leave the one we made and move to their own.
+fn scopes(id: &str) -> Vec<PathBuf> {
+    let (own, named) = (prefix(id), prefix(id).replacen("app-yurt-", "app-", 1).to_lowercase());
+    let program = program(id);
+    let mut all = groups(&base(), "app-");
+    all.retain(|g| {
+        let name = g.file_name().unwrap_or_default().to_string_lossy();
+        name.starts_with(&own)
+            || !name.starts_with("app-yurt-")
+                && (name.to_lowercase().starts_with(&named) || program.as_ref().is_some_and(|p| programs(g).iter().any(|e| apps::in_folder_of(p, e))))
+    });
+    all
+}
+
 fn set(groups: &[PathBuf], stop: bool) {
     for g in groups {
         let _ = fs::write(g.join("cgroup.freeze"), if stop { "1" } else { "0" });
@@ -35,23 +58,23 @@ fn set(groups: &[PathBuf], stop: bool) {
 }
 
 pub fn asleep(id: &str) -> bool {
-    let g = groups(&base(), &prefix(id));
+    let g = scopes(id);
     !g.is_empty() && g.iter().all(|g| read(g.join("cgroup.freeze")).trim() == "1")
 }
 
 /// The app's own memory, with shared parts counted once.
 pub fn memory(id: &str) -> Option<u64> {
-    let g = groups(&base(), &prefix(id));
+    let g = scopes(id);
     (!g.is_empty()).then(|| g.iter().flat_map(|g| read(g.join("memory.stat")).lines().filter_map(|l| l.strip_prefix("anon ").or(l.strip_prefix("shmem "))?.parse::<u64>().ok()).collect::<Vec<_>>()).sum())
 }
 
 pub fn wake(id: &str) {
-    set(&groups(&base(), &prefix(id)), false);
+    set(&scopes(id), false);
 }
 
 /// Also runs when the shell stops: a stopped app could not answer the request to quit at shutdown.
 pub fn wake_all() {
-    set(&groups(&base(), "app-yurt-"), false);
+    set(&groups(&base(), "app-"), false);
 }
 
 /// Starts an app in its own scope, or plainly where systemd does not manage this session.
@@ -146,7 +169,8 @@ pub struct Sleep {
 
 impl Sleep {
     /// Every ten seconds: `hidden` are the apps whose windows are all minimised.
-    pub fn check(&mut self, hidden: HashSet<String>) {
+    /// `visible` are the programs of all others: an app they were opened from shares its scope with them.
+    pub fn check(&mut self, hidden: HashSet<String>, visible: &[PathBuf]) {
         self.wake_others(&hidden);
         self.watched.retain(|id, _| hidden.contains(id));
         for id in hidden {
@@ -159,8 +183,11 @@ impl Sleep {
                     w.remove(&id);
                 });
             }
-            let g = groups(&base(), &prefix(&id));
-            if g.is_empty() {
+            let g = scopes(&id);
+            let own = program(&id);
+            let shared = |e: &PathBuf| Some(e) != own.as_ref() && visible.iter().any(|v| v == e || apps::in_folder_of(v, e));
+            if g.is_empty() || g.iter().flat_map(|g| programs(g)).any(|e| shared(&e)) {
+                self.watched.remove(&id);
                 continue;
             }
             let now = used(&g);

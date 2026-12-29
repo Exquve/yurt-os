@@ -1,5 +1,5 @@
 //! Finds installed apps, their names, icons and commands.
-use std::{fs, path::PathBuf, process::Command};
+use std::{fs, path::{Path, PathBuf}, process::Command};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct App {
@@ -199,6 +199,20 @@ pub fn icon_png(name: &str) -> Option<Vec<u8>> {
         }
     }
     None
+}
+
+/// The program file behind a command name.
+pub fn program(name: &str) -> Option<PathBuf> {
+    if name.starts_with('/') {
+        return fs::canonicalize(name).ok();
+    }
+    std::env::var("PATH").unwrap_or("/usr/local/bin:/usr/bin:/bin".into()).split(':').find_map(|d| fs::canonicalize(format!("{d}/{name}")).ok())
+}
+
+/// Large apps keep their programs in a folder of their own.
+pub fn in_folder_of(program: &Path, exe: &Path) -> bool {
+    let shared = |d: &Path| matches!(d.to_str(), Some("/usr/bin" | "/bin" | "/usr/local/bin" | "/usr/games" | "/usr/lib" | "/usr/sbin"));
+    program.parent().is_some_and(|d| !shared(d) && exe.starts_with(d))
 }
 
 /// Starts a program that keeps running when the shell is restarted.

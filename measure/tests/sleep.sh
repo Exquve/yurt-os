@@ -13,8 +13,17 @@ install -m755 "$(dirname "$0")/../overlay/usr/local/bin/yurt-desktop" "$T/m/usr/
 install -m644 "$(dirname "$0")/../overlay/usr/lib/systemd/user/yurt-shell.service" "$T/m/usr/lib/systemd/user/"
 app(){ printf '[Desktop Entry]\nType=Application\nName=%s\nExec=foot --app-id=%s sh -c "%s"\n' "$1" "$1" "$2" > "$T/m/usr/share/applications/$1.desktop"; }
 app quiet-one "(head -c 450M /dev/zero; sleep 9999) | tail -c 450M"; app busy "while :; do :; done"; app loud "while :; do pw-play --volume 0.01 /usr/share/yurt/sound.wav; done"; app keep "sleep 9999"; app writes "while :; do dd if=/dev/zero of=/home/yurt/w bs=1M count=5 conv=fsync; sleep 5; done"
+# "mover" leaves its scope for its own, as Chrome does; "parent" opens another app that stays visible
+for a in mover child; do mkdir -p "$T/m/opt/$a"; cp "$T/m/usr/bin/foot" "$T/m/opt/$a/$a"; done
+cat > "$T/m/opt/mover/start" <<'G'
+#!/bin/bash
+sleep 9999 & exec systemd-run --user --scope --quiet --slice=app.slice --unit=app-com.example.Other-$$.scope /opt/mover/mover --app-id=mover sleep 9999
+G
+chmod 755 "$T/m/opt/mover/start"; app mover -; sed -i 's|^Exec=.*|Exec=/opt/mover/start|' "$T/m/usr/share/applications/mover.desktop"
+app child "sleep 9999"; sed -i 's|^Exec=foot|Exec=/opt/child/child|' "$T/m/usr/share/applications/child.desktop"
+app parent "/opt/child/child --app-id=child sleep 9999"
 C=$T/m/home/yurt/.config; mkdir -p "$C/yurt"; echo 'awake = keep' > "$C/yurt/shell.conf"
-sed -i 's|</labwc_config>|<windowRules><windowRule identifier="*"><action name="Iconify"/></windowRule></windowRules></labwc_config>|' "$C/labwc/rc.xml"
+sed -i "s|</labwc_config>|<windowRules>$(for a in quiet-one busy loud keep writes mover parent; do echo -n "<windowRule identifier=\"$a\"><action name=\"Iconify\"/></windowRule>"; done)</windowRules></labwc_config>|" "$C/labwc/rc.xml"
 sed -i '/Measuring memory/,$d' "$C/labwc/autostart"
 # the desktop must run once, without a restart; if it ends early, say why
 mv "$T/m/usr/local/bin/yurt-desktop" "$T/m/usr/local/bin/yurt-desktop.real"
@@ -28,10 +37,11 @@ cat > "$T/m/usr/local/bin/sleep-test" <<'G'
 #!/bin/bash
 O=/yurt/sleep.txt; A=/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice
 state(){ for a in "$@"; do g=$(ls -d $A/app-yurt-${a/-/?x2d}-*.scope 2>/dev/null | head -1); echo "x$S $a $(cat "$g/cgroup.freeze" 2>/dev/null || echo missing) $(awk '/^anon /{a=$2}/^zswapped /{z=$2}END{print int(a/1048576), int(z/1048576)}' "$g/memory.stat" 2>/dev/null)" >> $O; done; sync; }
+other(){ echo "x$S mover $(cat $A/app-com.example.Other-*.scope/cgroup.freeze)" >> $O; sync; }
 say(){ echo "$@" >> $O; sync; }
-sleep 5; for a in quiet-one busy loud keep writes; do yurt-shell start $a; sleep 1; done; sleep 15; S=-early; state quiet-one busy loud keep writes
-sleep 110; S=-late; state quiet-one busy loud keep writes
-for a in busy loud keep writes; do systemctl --user stop "app-yurt-$a-*"; done; say ready
+sleep 5; for a in quiet-one busy loud keep writes mover parent; do yurt-shell start $a; sleep 1; done; sleep 15; S=-early; state quiet-one busy loud keep writes parent; other
+sleep 110; S=-late; state quiet-one busy loud keep writes parent; other
+for a in busy loud keep writes parent; do systemctl --user stop "app-yurt-$a-*"; done; say ready
 for _ in $(seq 40); do [ "$(cat $A/app-yurt-quiet*/cgroup.freeze)" = 0 ] && { say woke; break; }; sleep 1; done
 sleep 20 # the last Alt+Tab must not reach the next window
 sed -i d ~/.config/yurt/shell.conf; systemctl --user restart yurt-shell; yurt-shell start keep; say restarted
@@ -47,9 +57,10 @@ until_ ready 180; for _ in 1 2 3; do python3 -c 'import socket,sys,time;s=socket
 until_ ^off 200; from=$SECONDS; for ((i=0;i<40;i++)); do kill -0 $Q 2>/dev/null || break; sleep 1; done
 mcopy -n -i "$T/usb.img@@$((66*1048576))" ::sleep.txt ::desktop.txt "$T/" 2>/dev/null; cat "$T/sleep.txt"
 st(){ awk -v a="$1" -v b="$2" '$1~a"$" && $2==b{print $3; exit}' "$T/sleep.txt"; }
-for a in quiet-one busy loud keep writes; do check "$a is awake at first" "$(st early $a)" 0; done
+for a in quiet-one busy loud keep writes mover parent; do check "$a is awake at first" "$(st early $a)" 0; done
 check "a quiet app sleeps" "$(st late quiet-one)" 1
-for a in busy loud keep writes; do check "$a stays awake" "$(st late $a)" 0; done
+check "an app that moved to its own scope sleeps" "$(st late mover)" 1
+for a in busy loud keep writes parent; do check "$a stays awake" "$(st late $a)" 0; done
 check "memory of the sleeping app is compressed" "$(awk '$1~/late$/&&$2=="quiet-one"{print ($4<200)?"yes":"no: " $4 " MB"}' "$T/sleep.txt")" yes
 check "it wakes when its window comes back" "$(grep -c woke "$T/sleep.txt")" 1
 check "an app that may sleep again does" "$(st end keep)" 1
