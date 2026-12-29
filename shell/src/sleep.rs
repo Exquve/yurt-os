@@ -28,9 +28,11 @@ fn groups(base: &Path, start: &str) -> Vec<PathBuf> {
     fs::read_dir(base).into_iter().flatten().flatten().filter(|e| e.file_name().to_str().is_some_and(|n| n.starts_with(start) && n.ends_with(".scope"))).map(|e| e.path()).collect()
 }
 
-/// The programs that run in a scope.
+/// The programs that run in a scope, the oldest first.
 fn programs(g: &Path) -> Vec<PathBuf> {
-    read(g.join("cgroup.procs")).lines().filter_map(|p| fs::read_link(format!("/proc/{p}/exe")).ok()).collect()
+    let mut all: Vec<u32> = read(g.join("cgroup.procs")).lines().filter_map(|p| p.parse().ok()).collect();
+    all.sort_unstable();
+    all.iter().filter_map(|p| fs::read_link(format!("/proc/{p}/exe")).ok()).collect()
 }
 
 fn program(id: &str) -> Option<PathBuf> {
@@ -46,7 +48,7 @@ fn scopes(id: &str) -> Vec<PathBuf> {
         let name = g.file_name().unwrap_or_default().to_string_lossy();
         name.starts_with(&own)
             || !name.starts_with("app-yurt-")
-                && (name.to_lowercase().starts_with(&named) || program.as_ref().is_some_and(|p| programs(g).iter().any(|e| apps::in_folder_of(p, e))))
+                && (name.to_lowercase().starts_with(&named) || program.as_ref().is_some_and(|p| programs(g).first().is_some_and(|e| apps::in_folder_of(p, e))))
     });
     all
 }
@@ -55,6 +57,30 @@ fn set(groups: &[PathBuf], stop: bool) {
     for g in groups {
         let _ = fs::write(g.join("cgroup.freeze"), if stop { "1" } else { "0" });
     }
+}
+
+/// Time since the computer started, in the unit of /proc: a hundredth of a second.
+fn uptime() -> u64 {
+    read("/proc/uptime").split(' ').next().and_then(|t| t.parse::<f64>().ok()).map_or(0, |t| (t * 100.0) as u64)
+}
+
+/// When a process started, from its `stat`. Its name can hold spaces and brackets.
+fn started(stat: &str) -> Option<u64> {
+    stat.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok()
+}
+
+/// Another program started a second copy, to open a link for example. That copy waits for the
+/// sleeping one; Chrome closes the sleeping one, with all its pages, after 20 seconds.
+fn called(id: &str, since: u64) -> bool {
+    let (Some(p), own) = (program(id), scopes(id)) else { return false };
+    fs::read_dir("/proc").into_iter().flatten().flatten().any(|e| {
+        let d = e.path();
+        fs::read_link(d.join("exe")).is_ok_and(|x| x == p || apps::in_folder_of(&p, &x)) && started(&read(d.join("stat"))).is_some_and(|t| t >= since) && {
+            let group = read(d.join("cgroup"));
+            // a crash helper left in the scope we made is no new copy
+            group.trim().rsplit('/').next().is_some_and(|n| !own.iter().any(|g| g.ends_with(n)))
+        }
+    })
 }
 
 pub fn asleep(id: &str) -> bool {
@@ -165,6 +191,8 @@ pub struct Sleep {
     watched: HashMap<String, (Instant, Used)>,
     /// Apps that sleep or are about to
     wanted: Arc<Mutex<HashSet<String>>>,
+    /// When they fell asleep
+    since: HashMap<String, u64>,
 }
 
 impl Sleep {
@@ -175,10 +203,11 @@ impl Sleep {
         self.watched.retain(|id, _| hidden.contains(id));
         for id in hidden {
             if self.wanted.lock().is_ok_and(|w| w.contains(&id)) {
-                if asleep(&id) {
+                if asleep(&id) && !called(&id, self.since.get(&id).copied().unwrap_or(0)) {
                     continue;
                 }
                 // somebody else woke it, such as Files with something to open
+                wake(&id);
                 self.wanted.lock().iter_mut().for_each(|w| {
                     w.remove(&id);
                 });
@@ -207,6 +236,7 @@ impl Sleep {
     }
 
     fn put(&mut self, id: String, g: Vec<PathBuf>) {
+        self.since.insert(id.clone(), uptime());
         let wanted = self.wanted.clone();
         if let Ok(mut w) = wanted.lock() {
             w.insert(id.clone());
@@ -257,6 +287,12 @@ mod tests {
         let b = |cpu, written, net| Used { cpu, written, net };
         assert!(quiet(a, b(1_000_000, 500_000, 1_000_000), m));
         assert!(!quiet(a, b(5_000_000, 0, 0), m) && !quiet(a, b(0, 3_000_000, 0), m) && !quiet(a, b(0, 0, 9_000_000), m));
+    }
+    #[test]
+    fn process_start() {
+        let t = format!("7 (a) b) S {} 555 9", ["1"; 18].join(" "));
+        assert_eq!(started(&t), Some(555));
+        assert_eq!(started(""), None);
     }
     #[test]
     fn sound_streams() {

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Install Yurt OS
+Name[tr]=Yurt OS'u kur
+Comment=Put the system on this computer's disk
+Exec=yurt-shell install
+Icon=yurt-install
+Terminal=false
+Categories=System;

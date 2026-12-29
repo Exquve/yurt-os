@@ -1,0 +1,8 @@
+[Unit]
+Description=Notice that this system starts well
+
+[Service]
+ExecStart=/usr/lib/yurt/yurt-update good
+
+[Install]
+WantedBy=multi-user.target

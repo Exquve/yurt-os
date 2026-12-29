@@ -1,0 +1,6 @@
+[Unit]
+Description=Yurt OS lock screen
+
+[Service]
+ExecStart=/usr/bin/yurt-shell lock
+OOMScoreAdjust=-100

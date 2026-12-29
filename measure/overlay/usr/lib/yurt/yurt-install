@@ -1,0 +1,126 @@
+#!/bin/bash
+# Installs the running system to an internal disk. Runs as root; the answers come on standard input, one "key = value" a line:
+#   disk = /dev/sda        the whole disk; everything on it is erased
+#   identity = ...         what `yurt-install disks` printed for that disk, so a changed drive letter is noticed
+#   erase = yes            nothing happens without it
+#   user, name, password, host, language, zone, keyboard
+# yurt-install disks      lists the disks that can be used: DEVICE<tab>IDENTITY<tab>BYTES<tab>MODEL<tab>WHAT IS ON IT
+# Progress for the installer's window is in /run/yurt/install: "PERCENT", "done" or "failed REASON".
+set -uo pipefail; export LC_ALL=C.UTF-8; umask 022
+{ # read to the end before anything runs: a mistake in this file must not show up with the disk half written
+MIN=$((16 * 1000 * 1000 * 1000)); T=/run/yurt/target
+say(){ mkdir -p /run/yurt; echo "$*" > /run/yurt/install.new; mv /run/yurt/install.new /run/yurt/install; }
+clean(){ cd /; umount -R "$T" 2>/dev/null; rmdir "$T" 2>/dev/null; }
+fail(){ echo "yurt-install: ${2:-$1}" >&2; trap - EXIT; clean; say "failed $1"; exit 1; }
+
+# every disk that holds a part of the running system: root, swap, anything mounted
+used(){ { findmnt -rno SOURCE; awk 'NR>1{print $1}' /proc/swaps; } | sed 's/\[.*//' | grep '^/dev/' | sort -u | while read -r d; do lsblk -srno NAME,TYPE "$d" 2>/dev/null | awk '$2=="disk"{print "/dev/"$1}'; done | sort -u; }
+identity(){ lsblk -dbno SIZE,MODEL,SERIAL "$1" | tr -s ' ' '_' | sed 's/^_//; s/_$//'; }
+content(){
+  local w; w=$(lsblk -rno FSTYPE,LABEL "$1" | sed 's/\\x20/ /g')
+  if grep -qi '^ntfs' <<< "$w"; then echo windows; elif grep -qE '^(ext|btrfs|xfs|crypto|LVM)' <<< "$w"; then echo linux; elif [ -n "$(tr -d ' \n' <<< "$w")" ] || [ "$(lsblk -rno TYPE "$1" | grep -c part)" -gt 0 ]; then echo files; else echo empty; fi
+}
+disks(){
+  local busy d; busy=$(used)
+  for d in $(lsblk -dnpro NAME,TYPE,RO | awk '$2=="disk" && $3==0{print $1}'); do
+    case $d in /dev/zram*|/dev/fd*|/dev/ram*|/dev/loop*) continue;; esac
+    grep -qx "$d" <<< "$busy" && continue
+    [ "$(blockdev --getsize64 "$d" 2>/dev/null || echo 0)" -ge $MIN ] || continue
+    printf '%s\t%s\t%s\t%s\t%s\n' "$d" "$(identity "$d")" "$(blockdev --getsize64 "$d")" "$(lsblk -dno MODEL "$d" | sed 's/ *$//')" "$(content "$d")"
+  done
+}
+[ "${1:-}" != disks ] || { disks; exit; }
+[ $# -eq 0 ] || { echo "usage: yurt-install disks | yurt-install < answers"; exit 2; }
+
+declare -A A; while IFS= read -r l; do [[ $l == *=* ]] || continue; k=${l%%=*}; v=${l#*=}; k=${k// /}; A[$k]=${v# }; done
+get(){ echo "${A[$1]:-}"; }
+exec 9> /run/yurt-install.lock; flock -n 9 || { echo "already running" >&2; exit 1; }
+trap 'fail stopped' EXIT
+# ---- everything is checked before anything is written ----
+D=$(get disk)
+[ "$(get erase)" = yes ] || fail confirm
+line=$(disks | awk -F'\t' -v d="$D" '$1==d'); [ -n "$D" ] && [ -n "$line" ] || fail disk "$D cannot be used"
+[ "$(cut -f2 <<< "$line")" = "$(get identity)" ] || fail changed "$D is not the disk that was chosen"
+[[ $(get user) =~ ^[a-z][a-z0-9-]{0,30}$ ]] || fail user; ! getent passwd "$(get user)" > /dev/null || [ "$(get user)" = yurt ] || fail user
+[ -n "$(get password)" ] || fail password
+[[ $(get host) =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] || fail host
+[[ $(get language) =~ ^[a-z]{2}$ ]] || fail language
+[[ $(get zone) != *..* ]] && [ -f "/usr/share/zoneinfo/$(get zone)" ] || fail zone
+[[ $(get name) != *[:,]* ]] || fail name
+for c in sfdisk mkfs.btrfs mkfs.vfat btrfs grub-install tar; do command -v $c > /dev/null || fail program "$c is missing"; done
+need=$(df --output=used -B1 / | tail -1); [ "$(cut -f3 <<< "$line")" -gt $((need * 2 + 6000000000)) ] || fail small
+say 1
+
+# ---- from here on the disk is erased ----
+part(){ case $D in *[0-9]) echo "${D}p$1";; *) echo "$D$1";; esac; }
+for p in $(lsblk -nrpo NAME "$D" | tail -n +2); do wipefs -qa "$p"; done
+wipefs -qa "$D" || fail write
+sfdisk -q --wipe always "$D" <<'L' || fail write
+label: gpt
+size=1MiB, type=21686148-6449-6E6F-744E-656564454649, name=yurt-bios
+size=512MiB, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, name=yurt-efi
+size=4GiB, type=0657FD6D-A4AB-43C4-84E5-0933C84B4F4F, name=yurt-swap
+type=4F68BCE3-E8CD-4DB1-96E7-FBCAF984B709, name=yurt-root
+L
+udevadm settle; for i in 1 2 3 4; do for _ in $(seq 20); do [ -b "$(part $i)" ] && break; sleep .5; done; [ -b "$(part $i)" ] || fail write; done
+mkfs.vfat -F32 -n YURTEFI "$(part 2)" > /dev/null && mkswap -q "$(part 3)" && mkfs.btrfs -q -f -L YURT "$(part 4)" || fail write
+say 4
+# @ is the system, @home the people's files: going back to the previous system never touches files
+mkdir -p "$T"; mount "$(part 4)" "$T" && btrfs -q subvolume create "$T/@" && btrfs -q subvolume create "$T/@home" && umount "$T" || fail write
+O=noatime,compress=zstd:1
+mount -o "$O,subvol=@" "$(part 4)" "$T" && mkdir -p "$T/home" "$T/boot/efi" "$T"/{proc,sys,dev,run,tmp,mnt,media,yurt} || fail write
+mount -o "$O,subvol=@home" "$(part 4)" "$T/home" && mount "$(part 2)" "$T/boot/efi" || fail write
+chmod 1777 "$T/tmp"
+
+# the system itself, without what belongs to the USB drive
+all=$(du -sxm / 2>/dev/null | cut -f1)
+( while sleep 1; do n=$(df --output=used -m "$T" | tail -1); p=$((5 + n * 100 / (all > 0 ? all : 1))); say $((p > 80 ? 80 : p)); done ) & W=$!
+tar -C / --one-file-system --xattrs --acls --numeric-owner --exclude=./home/* --exclude=./tmp/* --exclude=./var/tmp/* --exclude=./var/log/* --exclude=./var/cache/apt/* \
+  --exclude=./var/lib/apt/lists/* --exclude=./yurt/* --exclude=./lost+found --exclude=./run/* --exclude=./boot/grub --exclude=./etc/machine-id --exclude=./var/lib/systemd/random-seed -cf - . \
+  | tar -C "$T" --xattrs --acls --numeric-owner -xpf -
+r=("${PIPESTATUS[@]}"); kill $W 2>/dev/null; wait $W 2>/dev/null
+# 1 means that a file, such as a log, changed while it was read
+[ "${r[0]}" -le 1 ] && [ "${r[1]}" -eq 0 ] || fail copy
+mkdir -p "$T/var/log" "$T/var/cache/apt/archives/partial" "$T/var/lib/apt/lists/partial" "$T/var/tmp"; chmod 1777 "$T/var/tmp"; : > "$T/etc/machine-id"
+say 82
+
+uuid(){ blkid -s UUID -o value "$(part "$1")"; }
+R=$(uuid 4); E=$(uuid 2); W=$(uuid 3); [ -n "$R" ] && [ -n "$E" ] && [ -n "$W" ] || fail write
+cat > "$T/etc/fstab" <<L
+UUID=$R / btrfs $O,subvol=@ 0 0
+UUID=$R /home btrfs $O,subvol=@home 0 0
+UUID=$E /boot/efi vfat umask=0077 0 1
+UUID=$W none swap nofail 0 0
+L
+for d in proc sys dev; do mount --rbind /$d "$T/$d" && mount --make-rslave "$T/$d" || fail write; done
+mount -t tmpfs tmpfs "$T/run" || fail write
+target(){ chroot "$T" "$@"; }
+
+# the person; the USB drive's own user and its rights without a password go
+U=$(get user); target userdel -rf yurt 2>/dev/null; rm -f "$T/etc/sudoers.d/yurt"; ! getent -s files passwd yurt < /dev/null > /dev/null || true
+target useradd -m -U -u 1000 -s /bin/bash -c "$(get name)" -G video,input,render,audio,sudo "$U" && printf '%s:%s\n' "$U" "$(get password)" | target chpasswd || fail user
+target passwd -q -l root
+rm -f "$T/usr/local/bin/"{yurt-measure,yurt-menu,yurt-grow,yurt-browser,yurt-remote} "$T/etc/systemd/system/yurt-grow.service" "$T/etc/systemd/system/multi-user.target.wants/yurt-grow.service" "$T/var/lib/yurt-grown" "$T/etc/systemd/logind.conf.d/yurt.conf" "$T/usr/lib/yurt/yurt-install" "$T/usr/share/applications/yurt-install.desktop"
+rmdir "$T/yurt" 2>/dev/null
+tar -C /usr/share/yurt/home -cf - . | tar -C "$T/home/$U" --no-same-owner -xf - && mkdir -p "$T/home/$U/.config/yurt" || fail copy
+echo "language = $(get language)" > "$T/home/$U/.config/yurt/shell.conf"
+[ -z "$(get keyboard)" ] || sed -i "s/^XKB_DEFAULT_LAYOUT=.*/XKB_DEFAULT_LAYOUT=$(get keyboard | tr -cd 'a-z,()')/" "$T/home/$U/.config/labwc/environment"
+target chown -R "$U:$U" "/home/$U"; chmod 700 "$T/home/$U"
+mkdir -p "$T/etc/systemd/system/getty@tty1.service.d"
+# the desktop opens locked: the password is asked by our lock screen, so no login program stays in memory
+printf '[Service]\nExecStart=\nExecStart=-/sbin/agetty --autologin %s --noclear --noissue %%I linux\n' "$U" > "$T/etc/systemd/system/getty@tty1.service.d/yurt.conf"
+echo "$(get host)" > "$T/etc/hostname"; printf '127.0.0.1 localhost %s\n::1 localhost\n' "$(get host)" > "$T/etc/hosts"
+ln -sf "/usr/share/zoneinfo/$(get zone)" "$T/etc/localtime"; ln -sf ../run/systemd/resolve/stub-resolv.conf "$T/etc/resolv.conf"
+target systemctl -q enable yurt-update.timer yurt-good.service yurt-lock.service || fail copy
+say 86
+
+# start-up: the same files start an old BIOS and a new UEFI computer
+target update-initramfs -u > /run/yurt/install.log 2>&1 || fail boot
+/usr/lib/yurt/yurt-boot "$T" "$R" || fail boot
+target grub-install --target=i386-pc --boot-directory=/boot/efi --modules="part_gpt fat" "$D" >> /run/yurt/install.log 2>&1 || fail boot
+printf '\x80' | dd of="$D" bs=1 seek=446 conv=notrunc status=none || fail boot # some old BIOSes look for this flag
+if [ -d /sys/firmware/efi/efivars ]; then
+  target efibootmgr -q -c -d "$D" -p 2 -L "Yurt OS" -l '\EFI\yurt\shimx64.efi' >> /run/yurt/install.log 2>&1 || true # the fallback path starts it too
+fi
+say 96; sync; clean; [ ! -d "$T" ] || fail write; trap - EXIT; say "done"; exit 0
+}

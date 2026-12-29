@@ -4,7 +4,8 @@
 # start by creating "desktop-started".
 R=${XDG_RUNTIME_DIR:-/tmp}; D=$R/renderer; L=$HOME/labwc.log; rm -f "$R/desktop-started"
 # a virtual PC without 3D: Mesa's software renderer crashed the desktop there, and the CPU renderer is lighter
-sudo dmesg | grep -q '\[drm\] features: -virgl' && export WLR_RENDERER=pixman
+# (the first feature bit of the virtual card says whether it has 3D)
+grep -qs '^0' /sys/bus/virtio/drivers/virtio_gpu/virtio*/features && export WLR_RENDERER=pixman
 echo "${WLR_RENDERER:+CPU, instead of the }graphics card" > "$D"
 labwc -V > "$L" 2>&1 && exit 0
 [ -e "$R/desktop-started" ] && exit 1
@@ -12,6 +13,7 @@ echo "CPU (could not start on the graphics card)" > "$D"; mv "$L" "$L.gpu" 2>/de
 WLR_RENDERER=pixman labwc -V > "$L" 2>&1 && exit 0
 [ -e "$R/desktop-started" ] && exit 1
 echo "text console (the desktop did not start)" > "$D"
+command -v yurt-menu > /dev/null || { sleep 5; exit 1; } # an installed system: sign in and try again
 sudo setfont /usr/share/yurt/console.psf.gz 2>/dev/null; clear 2>/dev/null
 echo "The desktop did not start. Measuring anyway in one minute, please wait..."; tail -n 3 "$L" 2>/dev/null
 sleep "${YURT_WAIT:-60}"; sudo yurt-measure idle > "$R/measure.txt"; clear 2>/dev/null; exec yurt-menu

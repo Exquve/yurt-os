@@ -91,6 +91,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         ["tasks"] => crate::window::run(crate::tasks::Tasks::new),
+        ["install"] => crate::window::run(crate::install::Install::new),
+        ["store"] => crate::window::run(crate::store::Store::new),
         ["settings"] => crate::window::run(crate::settings::Settings::new),
         ["files", ref to @ ..] => {
             let to = to.first().map(std::path::PathBuf::from);
@@ -103,6 +105,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
         ["screenshot"] => crate::modules::screenshot(false),
         ["screenshot", "area"] => crate::modules::screenshot(true),
+        ["wake"] => {
+            crate::sleep::wake_all();
+            Ok(())
+        }
         ["awake"] => {
             crate::modules::full_speed(false);
             crate::sleep::wake_all();
@@ -112,7 +118,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         ["lock-screen"] => crate::lock::screen(),
         ["power", "off"] => power("poweroff"),
         ["power", "restart"] => power("reboot"),
-        _ => Err("Usage: yurt-shell [volume up|down|mute|read|set N] [light up|down|set N] [open menu|control|day] [power off|restart] [lock] [tasks|settings|files [folder]] [wallpaper] [screenshot [area]] [start APP] [awake]".into()),
+        _ => Err("Usage: yurt-shell [volume up|down|mute|read|set N] [light up|down|set N] [open menu|control|day] [power off|restart] [lock] [tasks|settings|install|store|files [folder]] [wallpaper] [screenshot [area]] [start APP] [awake]".into()),
     }
 }
 

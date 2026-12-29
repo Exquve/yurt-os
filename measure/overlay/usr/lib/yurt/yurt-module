@@ -1,9 +1,10 @@
 #!/bin/bash
-# Adds or removes a module: yurt-module add-NAME | remove-NAME. Runs as root, started by yurt-module@.service.
+# Adds or removes a module, or an app of "Get apps": yurt-module add-NAME | remove-NAME. Runs as root, started by yurt-module@.service.
 # Progress for Settings is in /run/yurt/module: "NAME PERCENT", "NAME done" or "NAME failed REASON".
 set -u; export DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8
 [[ ${1:-} =~ ^(add|remove)-([a-z0-9]+)$ ]] || { echo "usage: yurt-module add-NAME | remove-NAME"; exit 2; }
 WHAT=${BASH_REMATCH[1]} NAME=${BASH_REMATCH[2]}; LIST=/usr/share/yurt/modules HAVE=/var/lib/yurt/modules
+[ -f "$LIST/$NAME.conf" ] || LIST=/usr/share/yurt/apps
 [ -f "$LIST/$NAME.conf" ] || { echo "no module named $NAME"; exit 2; }
 mkdir -p /run/yurt "$HAVE"; exec 9> /run/yurt/lock; flock 9
 get(){ sed -n "s/^$2 *= *//p" "$LIST/$1.conf"; }
@@ -16,20 +17,26 @@ work(){ apt -o APT::Status-Fd=3 "$@" 3>&1 >/run/yurt/module.log 2>&1 9>&- | foll
 present(){ dpkg-query -W -f '${db:Status-Status} ${Package}\n' 2>/dev/null | sed -n 's/^installed //p' | sort -u; }
 
 add(){
-  local m=$1 up before; [ -e "$HAVE/$m" ] && return
+  local m=$1 up before setup; [ -e "$HAVE/$m" ] && return
   up=$(get "$m" inside); [ -z "$up" ] || add "$up"
-  read -ra packages <<< "$(get "$m" packages)"
+  setup=$(get "$m" setup)
+  if [ -n "$setup" ]; then
+    /usr/lib/yurt/module-"$setup" before; case $? in 0) ;; 10) fail "secureboot";; 12) fail "internet";; *) fail "setup";; esac
+    apt update > /run/yurt/module.log 2>&1 9>&- || { /usr/lib/yurt/module-"$setup" gone; fail "internet"; }
+  fi
+  read -ra packages <<< "$(get "$m" packages)"; [ ! -e /run/yurt/google-chrome.deb ] || packages=(/run/yurt/google-chrome.deb)
   before=$(present); printf '%s\n' "$before" > "$HAVE/.before-$m"
   if ! work install --no-install-recommends "${packages[@]}"; then
     remember "$m"; drop "$m"; fail "install"
   fi
+  if [ -n "$setup" ] && ! /usr/lib/yurt/module-"$setup" after; then remember "$m"; drop "$m"; fail "setup"; fi
   remember "$m"; for s in $(get "$m" disable); do systemctl -q disable --now "$s"; done
   touch "$HAVE/$m"
 }
 # what this module brought: only that is taken away again
 remember(){ comm -13 "$HAVE/.before-$1" <(present) > "$HAVE/.packages-$1"; rm -f "$HAVE/.before-$1"; }
 drop(){
-  local m=$1 gone keep; mapfile -t gone < "$HAVE/.packages-$m"
+  local m=$1 gone keep setup; mapfile -t gone < "$HAVE/.packages-$m"
   # something else may need them by now: those stay, and leave with the last program that needs them
   while [ ${#gone[@]} -gt 0 ]; do
     keep=$(apt-get -s purge "${gone[@]}" 2>/dev/null | awk '/^(Purg|Remv)/{print $2}' | sort -u | comm -23 - <(printf '%s\n' "${gone[@]}" | sort -u))
@@ -40,10 +47,15 @@ drop(){
     [ ${#next[@]} -lt ${#gone[@]} ] || return 1; gone=("${next[@]}")
   done
   [ ${#gone[@]} -eq 0 ] || work purge "${gone[@]}" || return 1
+  setup=$(get "$m" setup); [ -z "$setup" ] || /usr/lib/yurt/module-"$setup" gone
   rm -f "$HAVE/.packages-$m" "$HAVE/$m"
 }
 remove(){
-  local m=$1 c; [ -e "$HAVE/$m" ] || return 0
+  local m=$1 c
+  if ! [ -e "$HAVE/$m" ]; then # added in another way: only the program itself goes
+    read -ra packages <<< "$(get "$m" packages)"; dpkg-query -W -f '${db:Status-Status}\n' "${packages[0]}" 2>/dev/null | grep -q '^installed' || return 0
+    echo "${packages[0]}" > "$HAVE/.packages-$m"
+  fi
   for c in "$LIST"/*.conf; do c=$(basename "$c" .conf); [ "$(get "$c" inside)" != "$m" ] || remove "$c"; done
   drop "$m" || fail "remove"
 }

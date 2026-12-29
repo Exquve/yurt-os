@@ -35,6 +35,26 @@ It also contains the three apps every desktop needs:
 
 An app whose windows are all minimised sleeps after a minute: it uses no CPU, and its memory is compressed when RAM is short. An app that plays sound, uses the network or the disk, works, or holds copied text stays awake. So do terminals. A sleeping app cannot show notifications; choose the apps that must stay awake in Settings > Apps.
 
+### Installing
+
+**Install Yurt OS** in the menu puts the system on a disk of the computer. It uses the whole disk and erases what is on it, so it names the disk, says whether Windows is on it, and asks once more. It starts old BIOS and new UEFI computers, also with Secure Boot.
+
+**Try it on a computer without important files for now.** It is tested on virtual computers only.
+
+- The system and your files have separate places on one Btrfs partition, with light compression.
+- The computer starts with the lock screen, and locks before it sleeps.
+- Not there yet: installing next to Windows, disk encryption.
+
+### Updates
+
+An installed system updates itself once a day, not on battery and not during games. Settings > Updates shows what waits and can switch this off. Before an update the system is kept. If the new one does not reach the desktop, the computer goes back to the old one by itself and does not try the same update again. Your files are not touched. Holding Shift or pressing Esc at the start shows a menu with the previous system.
+
+These updates come from Debian (and Google, if Chrome is there). Our own programs are not in them yet.
+
+### Get apps
+
+A short list of well-known programs (Firefox, Chrome, LibreOffice, VLC, GIMP, Steam and others) to add and remove with one click. They come from Debian, Chrome from Google. Any other Debian program can be added in the terminal with `sudo apt install`. A program is a short file in `measure/overlay/usr/share/yurt/apps`.
+
 ### Modules
 
 Settings > Modules adds and removes optional parts. A module that is not added is not on the disk.
@@ -42,6 +62,7 @@ Settings > Modules adds and removes optional parts. A module that is not added i
 | Module | What it does | Disk |
 |---|---|---|
 | Game mode | while a game fills the only screen, other apps sleep, notifications wait and the processor runs at full speed | 36 MB |
+| NVIDIA graphics | NVIDIA's own driver from their Debian source, for GTX 16, RTX and newer cards; only offered with such a card, needs Secure Boot off | 1500 MB |
 | Screenshots | Print: the whole screen; Shift+Print: a part of it | 1 MB |
 
 A module is a short file in `measure/overlay/usr/share/yurt/modules` that names Debian packages. Removing it takes away what it brought, except packages that something else needs by then.
@@ -111,6 +132,7 @@ measure/tests/menu.sh                                 # desktop start and menu
 sudo measure/tests/boot.sh out/yurt-measure.img bios  # boots in QEMU; also: uefi
 sudo measure/tests/sleep.sh out/yurt-measure.img      # minimised apps sleep, busy ones do not
 sudo measure/tests/modules.sh BUILD/root              # adds and removes every module in a copy of the system
+sudo measure/tests/install.sh out/yurt-measure.img    # installs to an empty disk, starts it with BIOS and UEFI, goes back after a broken update
 sudo measure/tests/game.sh out/yurt-measure.img       # modules without a password, Game mode
 sudo measure/tests/wifi.sh out/yurt-measure.img       # joins a virtual access point
 ```

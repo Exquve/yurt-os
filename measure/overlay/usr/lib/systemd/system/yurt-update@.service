@@ -1,0 +1,10 @@
+[Unit]
+Description=Yurt OS updates: %i
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/yurt/yurt-update %i
+TimeoutStartSec=infinity
+Nice=19
+IOSchedulingClass=idle
+CPUWeight=idle

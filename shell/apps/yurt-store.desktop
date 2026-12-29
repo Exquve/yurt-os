@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Get apps
+Name[tr]=Uygulama ekle
+Comment=Add and remove programs
+Exec=yurt-shell store
+Icon=yurt-store
+Terminal=false
+Categories=System;

@@ -3,6 +3,7 @@ use crate::config::pairs;
 use std::{collections::HashMap, fs, path::Path, process::{Command, Stdio}};
 
 const LIST: &str = "/usr/share/yurt/modules";
+const APPS: &str = "/usr/share/yurt/apps";
 const HAVE: &str = "/var/lib/yurt/modules";
 
 #[derive(Clone, PartialEq, Debug)]
@@ -12,6 +13,8 @@ pub struct Module {
     pub about: String,
     /// The module it belongs into
     pub inside: Option<String>,
+    /// Apps only: what kind of app
+    pub group: String,
     /// Download and disk, in MB
     pub disk: u32,
     pub here: bool,
@@ -35,18 +38,43 @@ fn parse(id: &str, text: &str, here: bool) -> Option<Module> {
         name: p.get("name")?.to_string(),
         about: p.get("about").unwrap_or(&"").to_string(),
         inside: p.get("inside").map(|s| s.to_string()),
+        group: p.get("group").unwrap_or(&"").to_string(),
         disk: p.get("disk").and_then(|d| d.parse().ok()).unwrap_or(0),
         here,
     })
+}
+
+/// Is there a graphics card of this maker?
+fn has_card(maker: &str) -> bool {
+    let read = |p: std::path::PathBuf| fs::read_to_string(p).unwrap_or_default();
+    fs::read_dir("/sys/bus/pci/devices").into_iter().flatten().flatten()
+        .any(|d| read(d.path().join("class")).starts_with("0x03") && read(d.path().join("vendor")).trim() == format!("0x{maker}"))
 }
 
 /// All modules by name, each followed by those inside it.
 pub fn all() -> Vec<Module> {
     let found = fs::read_dir(LIST).into_iter().flatten().flatten().filter_map(|e| {
         let id = e.file_name().to_str()?.strip_suffix(".conf")?.to_string();
-        parse(&id, &fs::read_to_string(e.path()).ok()?, here(&id))
+        let text = fs::read_to_string(e.path()).ok()?;
+        let card = pairs(&text).find(|p| p.0 == "card").map(|p| p.1.to_string());
+        (here(&id) || card.is_none_or(|c| has_card(&c))).then_some(())?;
+        parse(&id, &text, here(&id))
     });
     sorted(found.collect())
+}
+
+/// The programs of "Get apps" by kind. One that came in another way counts too.
+pub fn apps() -> Vec<Module> {
+    let mut all: Vec<Module> = fs::read_dir(APPS).into_iter().flatten().flatten().filter_map(|e| {
+        let id = e.file_name().to_str()?.strip_suffix(".conf")?.to_string();
+        let text = fs::read_to_string(e.path()).ok()?;
+        let first = pairs(&text).find(|p| p.0 == "packages")?.1.split(' ').next()?;
+        let there = here(&id) || Path::new("/var/lib/dpkg/info").join(format!("{first}.list")).exists();
+        parse(&id, &text, there)
+    }).collect();
+    let place = |m: &Module| ["Internet", "Work", "Pictures", "Music and video", "Games"].iter().position(|g| *g == m.group);
+    all.sort_by_key(|m| (place(m), m.name.to_lowercase()));
+    all
 }
 
 fn sorted(mut v: Vec<Module>) -> Vec<Module> {

@@ -120,6 +120,29 @@ fn with(text: &str, key: &str, value: &str) -> String {
 }
 
 /// Changes one setting in the file. A crash in between leaves the old file.
+/// Keyboards by name, as the window manager calls them.
+pub const KEYBOARDS: [(&str, &str); 3] = [("English (US)", "us"), ("Türkçe Q", "tr"), ("Türkçe F", "tr(f)")];
+
+fn keyboard_file() -> Option<std::path::PathBuf> {
+    Some(std::path::Path::new(&std::env::var_os("HOME")?).join(".config/labwc/environment"))
+}
+
+/// All layouts in use, the first one after a start first.
+pub fn keyboard() -> String {
+    let t = keyboard_file().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
+    t.lines().find_map(|l| l.strip_prefix("XKB_DEFAULT_LAYOUT=")).unwrap_or("us").to_string()
+}
+
+/// Makes this layout the first; Alt+Shift changes to the second. Works at once.
+pub fn set_keyboard(first: &str) -> std::io::Result<()> {
+    let f = keyboard_file().ok_or(std::io::ErrorKind::NotFound)?;
+    let line = format!("XKB_DEFAULT_LAYOUT={first},{}", if first == "us" { "tr" } else { "us" });
+    let old = std::fs::read_to_string(&f)?;
+    let new: Vec<&str> = old.lines().filter(|l| !l.starts_with("XKB_DEFAULT_LAYOUT=")).chain([line.as_str()]).collect();
+    std::fs::write(&f, new.join("\n") + "\n")?;
+    std::process::Command::new("pkill").args(["-HUP", "-x", "labwc"]).status().map(drop)
+}
+
 pub fn save(key: &str, value: &str) -> std::io::Result<()> {
     let (path, value) = (path(), value.replace('\n', " "));
     if let Some(d) = std::path::Path::new(&path).parent() {

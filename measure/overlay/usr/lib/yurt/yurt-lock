@@ -1,0 +1,8 @@
+#!/bin/bash
+# Locks every desktop and waits until the lock screen covers it, so nothing is seen when the computer wakes.
+for d in /run/user/*/; do
+  u=$(stat -c %U "$d"); [ -e "$d/desktop-started" ] || continue
+  runuser -u "$u" -- env XDG_RUNTIME_DIR="$d" systemctl --user start yurt-lock.service
+  for _ in $(seq 20); do pgrep -u "$u" -f 'yurt-shell lock-screen' > /dev/null && break; sleep .2; done
+done
+sleep 1

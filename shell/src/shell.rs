@@ -357,6 +357,11 @@ impl Shell {
         if now.is_some() != self.gaming.is_some() {
             crate::modules::full_speed(now.is_some());
         }
+        // updates wait for the end of the game
+        if let Some(d) = std::env::var_os("XDG_RUNTIME_DIR") {
+            let f = std::path::Path::new(&d).join("yurt-gaming");
+            let _ = if now.is_some() { std::fs::write(f, "") } else { std::fs::remove_file(f) };
+        }
         self.gaming = now;
     }
     fn count_windows(&mut self) {

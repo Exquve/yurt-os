@@ -1,0 +1,4 @@
+#!/bin/sh
+# Apps open links with this. A sleeping browser could not answer, so everything wakes first.
+yurt-shell wake 2>/dev/null
+exec /usr/bin/xdg-open "$@"

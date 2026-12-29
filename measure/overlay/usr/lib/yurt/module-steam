@@ -1,0 +1,8 @@
+#!/bin/bash
+# Steam is a 32-bit program outside Debian's free part.
+set -eu; L=/etc/apt/sources.list.d/yurt-steam.sources
+case ${1:-} in
+before) dpkg --add-architecture i386
+  printf 'Types: deb\nURIs: http://deb.debian.org/debian\nSuites: trixie trixie-updates\nComponents: contrib non-free\nSigned-By: /usr/share/keyrings/debian-archive-keyring.gpg\n' > $L;;
+gone) rm -f $L; [ -n "$(dpkg-query -W -f '${db:Status-Status} ${Architecture}\n' | grep '^installed i386')" ] || dpkg --remove-architecture i386;;
+esac

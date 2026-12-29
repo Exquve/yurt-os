@@ -1,0 +1,8 @@
+#!/bin/bash
+# Google Chrome comes from Google; its package then adds Google's own source, so it is updated with the system.
+set -eu
+case ${1:-} in
+before) curl -fsSL --retry 2 -o /run/yurt/google-chrome.deb https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb || exit 12;;
+after) rm -f /run/yurt/google-chrome.deb;;
+gone) rm -f /run/yurt/google-chrome.deb /etc/apt/sources.list.d/google-chrome.{list,sources};;
+esac

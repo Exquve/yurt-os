@@ -1,0 +1,38 @@
+#!/bin/bash
+# Writes the start-up files of an installed system: yurt-boot FOLDER UUID, where the EFI partition is at FOLDER/boot/efi.
+# They stay outside the system's own subvolume, so the menu can start the current system (@) or the previous one (@old),
+# each with its own kernel. After an update "trial" counts down from 3 on every start; yurt-update clears it once the
+# desktop is up. A system that never gets there is replaced by the previous one.
+set -eu; T=$1 R=$2; E=$(findmnt -no UUID "$T/boot/efi"); G=$T/boot/efi/grub
+mkdir -p "$G" "$T/boot/efi/EFI/"{BOOT,debian,yurt}
+[ -e "$G/grubenv" ] || grub-editenv "$G/grubenv" create
+cat > "$G/grub.cfg.new" <<L
+set timeout=0
+set timeout_style=hidden
+insmod all_video
+insmod btrfs
+set gfxpayload=keep
+set default=0
+# a kernel that cannot be read
+set fallback=1
+load_env trial
+if [ "\$trial" = 3 ]; then set trial=2; save_env trial
+elif [ "\$trial" = 2 ]; then set trial=1; save_env trial
+elif [ "\$trial" = 1 ]; then set trial=back; save_env trial; set default=1
+elif [ "\$trial" = back ]; then set default=1
+fi
+# Shift or Esc held while starting shows the menu
+if keystatus --shift; then set timeout=10; set timeout_style=menu; else if sleep --interruptible 1; then true; else set timeout=10; set timeout_style=menu; fi; fi
+search --no-floppy --fs-uuid --set=root $R
+set A="root=UUID=$R rw quiet loglevel=3 transparent_hugepage=never systemd.gpt_auto=0 panic=10"
+menuentry "Yurt OS" { linux /@/vmlinuz \$A rootflags=subvol=@ ; initrd /@/initrd.img }
+menuentry "Yurt OS, before the last update" { linux /@old/vmlinuz \$A rootflags=subvol=@old ; initrd /@old/initrd.img }
+menuentry "Yurt OS, if the screen stays black" { linux /@/vmlinuz \$A rootflags=subvol=@ nomodeset ; initrd /@/initrd.img }
+L
+grub-script-check "$G/grub.cfg.new"; mv "$G/grub.cfg.new" "$G/grub.cfg"
+# Debian's signed files; they look for their settings in EFI/debian
+for d in BOOT yurt; do
+  cp "$T/usr/lib/shim/shimx64.efi.signed" "$T/boot/efi/EFI/$d/$([ $d = BOOT ] && echo BOOTX64.EFI || echo shimx64.efi)"
+  cp "$T/usr/lib/shim/mmx64.efi.signed" "$T/boot/efi/EFI/$d/mmx64.efi"; cp "$T/usr/lib/grub/x86_64-efi-signed/grubx64.efi.signed" "$T/boot/efi/EFI/$d/grubx64.efi"
+done
+printf 'search --no-floppy --fs-uuid --set=root %s\nset prefix=($root)/grub\nconfigfile $prefix/grub.cfg\n' "$E" > "$T/boot/efi/EFI/debian/grub.cfg"

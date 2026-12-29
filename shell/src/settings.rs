@@ -1,7 +1,7 @@
 //! Settings. Every change is saved at once and the desktop follows.
 use crate::{
     config::{self, Config, Style, WALLPAPER}, control, draw::{Color, Photo, Rect, Weight}, icons, lang::{LANG_DIR, Lang}, modules::{self, Module, State},
-    system, window::{App, CARD, Cx, Keysym, Ui, Wake, reload},
+    system, updates::{self, Updates}, window::{App, CARD, Cx, Keysym, Ui, Wake, reload},
 };
 use std::{fs, path::PathBuf, process::{Command, Stdio}, sync::mpsc::{Receiver, channel}, time::{Duration, Instant}};
 
@@ -14,6 +14,7 @@ pub enum Page {
     Notes,
     Apps,
     Modules,
+    Updates,
     Language,
     Time,
     About,
@@ -34,6 +35,9 @@ pub enum Act {
     Networks,
     Sleeps(String),
     Module(String, bool),
+    Keyboard(&'static str),
+    Update(&'static str),
+    Restart,
 }
 
 struct Output {
@@ -43,6 +47,7 @@ struct Output {
 }
 
 enum News {
+    Updates,
     Photo(String, Option<Photo>),
     Sound(Option<(u32, bool)>, Vec<Output>),
     Zone(bool),
@@ -58,6 +63,7 @@ pub struct Settings {
     outputs: Vec<Output>,
     light: Option<u32>,
     languages: Vec<(String, String)>,
+    keyboard: String,
     zones: Vec<String>,
     zone: String,
     input: String,
@@ -70,6 +76,10 @@ pub struct Settings {
     modules: Vec<Module>,
     /// The module that is being added or removed, or what came of it
     change: Option<(String, State)>,
+    /// None on the USB drive
+    updates: Option<Updates>,
+    /// What we wait for
+    asked_update: Option<&'static str>,
     news: (std::sync::mpsc::Sender<News>, Receiver<News>),
 }
 
@@ -100,7 +110,22 @@ fn sinks(text: &str) -> Vec<Output> {
 }
 
 /// Time zones people use, as "Europe/Istanbul".
-fn zones() -> Vec<String> {
+/// Code and name of every language that is here.
+pub fn languages() -> Vec<(String, String)> {
+    let mut languages = vec![("en".to_string(), "English".to_string())];
+    for e in fs::read_dir(LANG_DIR).into_iter().flatten().flatten() {
+        let f = e.file_name().to_string_lossy().into_owned();
+        if let Some(code) = f.strip_suffix(".conf").filter(|c| !c.contains('-')) {
+            let t = fs::read_to_string(e.path()).unwrap_or_default();
+            let name = config::pairs(&t).find(|p| p.0 == "name").map_or(code, |p| p.1).to_string();
+            languages.push((code.into(), name));
+        }
+    }
+    languages.sort();
+    languages
+}
+
+pub fn zones() -> Vec<String> {
     let mut v: Vec<String> = ["zone1970.tab", "zone.tab"]
         .iter()
         .map(|f| read(&format!("/usr/share/zoneinfo/{f}")))
@@ -134,19 +159,9 @@ fn about() -> Vec<(&'static str, String)> {
 
 impl Settings {
     pub fn new(_: &Wake, _: &Lang) -> Self {
-        let mut languages = vec![("en".to_string(), "English".to_string())];
-        for e in fs::read_dir(LANG_DIR).into_iter().flatten().flatten() {
-            let f = e.file_name().to_string_lossy().into_owned();
-            if let Some(code) = f.strip_suffix(".conf").filter(|c| !c.contains('-')) {
-                let t = fs::read_to_string(e.path()).unwrap_or_default();
-                let name = config::pairs(&t).find(|p| p.0 == "name").map_or(code, |p| p.1).to_string();
-                languages.push((code.into(), name));
-            }
-        }
-        languages.sort();
         Settings {
-            page: Page::Look, config: Config::load(), pictures: vec![], asked: false, volume: None, outputs: vec![], light: None, languages,
-            zones: vec![], zone: String::new(), input: String::new(), failed: false, next_set: Instant::now(), pending: None, about: vec![], apps: vec![], modules: vec![], change: None, news: channel(),
+            page: Page::Look, config: Config::load(), pictures: vec![], asked: false, volume: None, outputs: vec![], light: None, languages: languages(), keyboard: config::keyboard(),
+            zones: vec![], zone: String::new(), input: String::new(), failed: false, next_set: Instant::now(), pending: None, about: vec![], apps: vec![], modules: vec![], change: None, updates: updates::here().then(updates::read), asked_update: None, news: channel(),
         }
     }
 
@@ -264,13 +279,17 @@ impl App for Settings {
         "Settings"
     }
     fn every(&self) -> Option<Duration> {
-        self.pending.map(|_| Duration::from_millis(100)).or(self.working().then_some(Duration::from_millis(400))).or((self.page == Page::Look && !self.asked).then_some(Duration::from_millis(1)))
+        self.pending.map(|_| Duration::from_millis(100)).or((self.working() || self.asked_update.is_some()).then_some(Duration::from_millis(400))).or((self.page == Page::Look && !self.asked).then_some(Duration::from_millis(1)))
     }
     fn tick(&mut self, cx: &mut Cx) -> bool {
         if !self.asked {
             self.pictures(cx, 158, 100);
         }
         self.slow_set();
+        if self.asked_update.is_some() {
+            let new = Some(updates::read());
+            return std::mem::replace(&mut self.updates, new.clone()) != new;
+        }
         if self.working() {
             let s = modules::state();
             if let (Some((id, old)), Some((i, new))) = (&mut self.change, s)
@@ -299,6 +318,7 @@ impl App for Settings {
                     self.change = Some((id, s));
                     self.modules = modules::all();
                 }
+                News::Updates => (self.asked_update, self.updates) = (None, Some(updates::read())),
                 News::Zone(ok) => {
                     self.failed = !ok;
                     reload();
@@ -316,8 +336,11 @@ impl App for Settings {
         for (icon, name, p) in [
             (icons::PICTURE, l.t("Appearance"), Page::Look), (icons::SCREEN, l.t("Screen"), Page::Screen), (icons::VOLUME, l.t("Sound"), Page::Sound),
             (icons::GLOBE, l.t("Internet"), Page::Internet), (icons::BELL, l.t("Notifications"), Page::Notes), (icons::GRID, l.t("Apps"), Page::Apps), (icons::MODULES, l.t("Modules"), Page::Modules), (icons::DOCUMENT, l.t("Language"), Page::Language),
-            (icons::CLOCK, l.t("Time"), Page::Time), (icons::INFO, l.t("About"), Page::About),
+            (icons::RESTART, l.t("Updates"), Page::Updates), (icons::CLOCK, l.t("Time"), Page::Time), (icons::INFO, l.t("About"), Page::About),
         ] {
+            if p == Page::Updates && self.updates.is_none() {
+                continue;
+            }
             let (r, on) = (Rect::new(20.0, y, 236.0, 46.0), p == self.page);
             let over = ui.hit(r, Act::Go(p));
             if on || over {
@@ -447,6 +470,7 @@ impl App for Settings {
                     let about = match now {
                         Some(State::Working(n)) => format!("{} {n}%", l.t(if m.here { "Removing…" } else { "Adding…" })),
                         Some(State::Failed(why)) if why == "internet" => l.t("No internet connection").into(),
+                        Some(State::Failed(why)) if why == "secureboot" => l.t("Turn off Secure Boot in the BIOS first").into(),
                         Some(State::Failed(_)) => l.t("This could not be changed").into(),
                         _ => l.t(&m.about).to_string(),
                     };
@@ -462,12 +486,42 @@ impl App for Settings {
                     y = next;
                 }
             }
+            Page::Updates => {
+                let u = self.updates.clone().unwrap_or_default();
+                let (title, what) = if let Some(n) = u.busy.or(self.asked_update.map(|_| 1)) {
+                    (if self.asked_update == Some("run") || n > 1 { format!("{} {}", l.t("Updating…"), l.percent(n)) } else { l.t("Looking for updates…").into() }, l.t("You can go on working"))
+                } else if u.restart {
+                    (l.t("Restart to finish the update").to_string(), l.t("If it does not start well, the system goes back by itself"))
+                } else if let Some(why) = &u.failed {
+                    (l.t("The last update did not work").to_string(), l.t(match why.as_str() { "internet" => "No internet connection", "space" => "At least 3 GB must be free on the disk", _ => "It is tried again tomorrow" }))
+                } else if u.back {
+                    (l.t("The last update was taken back").to_string(), l.t("The system did not start well with it. Your files were not touched"))
+                } else if u.waiting > 0 {
+                    (format!("{} {}", u.waiting, l.t("updates are ready")), l.t("You can go on working while they are installed"))
+                } else {
+                    (l.t(if u.checked { "Everything is up to date" } else { "Not looked for updates yet" }).to_string(), "")
+                };
+                let (mid, next) = line(ui, y, &title, what, 200.0);
+                if u.busy.is_none() && self.asked_update.is_none() {
+                    let (t, a) = if u.restart { ("Restart", Act::Restart) } else if u.waiting > 0 && !u.back { ("Update now", Act::Update("run")) } else { ("Look now", Act::Update("check")) };
+                    ui.button(l.t(t), Rect::new(right - 170.0, mid - 19.0, 170.0, 38.0), a);
+                }
+                y = next;
+                let (mid, next) = line(ui, y, l.t("Update by itself"), l.t("Once a day, not on battery and not during games"), 100.0);
+                ui.switch(u.automatic, right, mid, Act::Update(if u.automatic { "auto-off" } else { "auto-on" }));
+                y = next;
+            }
             Page::Language => {
                 for (code, name) in &self.languages {
                     y = pick(ui, y, right, name, "", *code == c.language, Act::Language(code.clone()));
                 }
                 ui.text(l.t("Apps that are already open change when you open them again"), Weight::Regular, 14.0, x, y + 16.0, Color::SOFT);
-                y += 40.0;
+                y += 52.0;
+                let (mid, next) = line(ui, y, l.t("Keyboard"), l.t("Alt+Shift changes to the other one"), 340.0);
+                let all: Vec<(&str, Act)> = config::KEYBOARDS.iter().map(|k| (k.0, Act::Keyboard(k.1))).collect();
+                let on = config::KEYBOARDS.iter().position(|k| self.keyboard.split(',').next() == Some(k.1)).unwrap_or(0);
+                ui.choice(&all, on, right, mid);
+                y = next;
             }
             Page::Time => {
                 let n = system::now();
@@ -545,6 +599,20 @@ impl App for Settings {
                 output("wpctl", &["set-default", &id.to_string()]);
                 let _ = control::run(&["volume".into(), "read".into()]);
                 self.sound(cx);
+            }
+            Act::Keyboard(k) => {
+                self.failed = config::set_keyboard(k).is_err();
+                self.keyboard = config::keyboard();
+            }
+            Act::Restart => control::tell("power restart"),
+            Act::Update(what) => {
+                if self.asked_update.is_none() {
+                    self.asked_update = Some(what);
+                    self.beside(cx, move || {
+                        updates::ask(what);
+                        News::Updates
+                    });
+                }
             }
             Act::Language(code) => self.set("language", &code),
             Act::Zone(z) => {

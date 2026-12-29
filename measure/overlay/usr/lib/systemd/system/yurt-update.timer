@@ -1,0 +1,11 @@
+[Unit]
+Description=Look for updates once a day
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=4h
+Persistent=true
+Unit=yurt-update@daily.service
+
+[Install]
+WantedBy=timers.target

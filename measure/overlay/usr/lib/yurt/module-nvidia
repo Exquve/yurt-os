@@ -1,0 +1,18 @@
+#!/bin/bash
+# NVIDIA's package source and settings: module-nvidia before | after | gone. Run by yurt-module as root.
+# The signing key is shipped with Yurt OS: 02182E60104FCDC26EAE1B8597A5D4CB8793F200 signs that source.
+set -eu; L=/etc/apt/sources.list.d/yurt-nvidia.sources P=/etc/apt/preferences.d/yurt-nvidia O=/etc/modprobe.d/yurt-nvidia.conf
+case ${1:-} in
+before)
+  # with Secure Boot on, the kernel refuses a module built on this PC
+  s=$(od -An -t u1 /sys/firmware/efi/efivars/SecureBoot-* 2>/dev/null | awk '{print $5}') || true
+  [ "$s" != 1 ] || exit 10
+  printf 'Types: deb\nURIs: https://developer.download.nvidia.com/compute/cuda/repos/debian13/x86_64/\nSuites: /\nSigned-By: /usr/share/keyrings/yurt-nvidia.gpg\n' > $L
+  # nothing but the driver may come from there
+  printf 'Package: *\nPin: origin developer.download.nvidia.com\nPin-Priority: -1\n\nPackage: src:nvidia-*:any libnvidia-*\nPin: origin developer.download.nvidia.com\nPin-Priority: 600\n' > $P
+  echo 'options nvidia-drm modeset=1 fbdev=1' > $O ;;
+after)
+  # no module, no driver: the next start would show a black screen
+  for k in /lib/modules/*/; do [ ! -e "$k/kernel" ] || [ -n "$(find "$k" -name 'nvidia-drm.ko*' -print -quit)" ] || exit 11; done ;;
+gone) rm -f $L $P $O ;;
+esac

@@ -41,7 +41,8 @@ other(){ echo "x$S mover $(cat $A/app-com.example.Other-*.scope/cgroup.freeze)" 
 say(){ echo "$@" >> $O; sync; }
 sleep 5; for a in quiet-one busy loud keep writes mover parent; do yurt-shell start $a; sleep 1; done; sleep 15; S=-early; state quiet-one busy loud keep writes parent; other
 sleep 110; S=-late; state quiet-one busy loud keep writes parent; other
-for a in busy loud keep writes parent; do systemctl --user stop "app-yurt-$a-*"; done; say ready
+/opt/mover/mover --app-id=second sleep 60 & for _ in $(seq 30); do [ "$(cat $A/app-com.example.Other-*.scope/cgroup.freeze)" = 0 ] && break; sleep 1; done; S=-called; other
+for a in busy loud keep writes parent; do systemctl --user stop "app-yurt-$a-*"; done; pkill mover; pkill child; sleep 3; say ready # only quiet-one is left for Alt+Tab
 for _ in $(seq 40); do [ "$(cat $A/app-yurt-quiet*/cgroup.freeze)" = 0 ] && { say woke; break; }; sleep 1; done
 sleep 20 # the last Alt+Tab must not reach the next window
 sed -i d ~/.config/yurt/shell.conf; systemctl --user restart yurt-shell; yurt-shell start keep; say restarted
@@ -61,6 +62,7 @@ for a in quiet-one busy loud keep writes mover parent; do check "$a is awake at 
 check "a quiet app sleeps" "$(st late quiet-one)" 1
 check "an app that moved to its own scope sleeps" "$(st late mover)" 1
 for a in busy loud keep writes parent; do check "$a stays awake" "$(st late $a)" 0; done
+check "a second copy wakes the first" "$(st called mover)" 0
 check "memory of the sleeping app is compressed" "$(awk '$1~/late$/&&$2=="quiet-one"{print ($4<200)?"yes":"no: " $4 " MB"}' "$T/sleep.txt")" yes
 check "it wakes when its window comes back" "$(grep -c woke "$T/sleep.txt")" 1
 check "an app that may sleep again does" "$(st end keep)" 1

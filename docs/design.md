@@ -78,7 +78,7 @@ Starts when a game goes full screen, or by hand. A game is a program whose menu 
 
 **Controller (module inside Game mode, not installed by default):** the first target is the PS5 DualSense. The pill shows the connection and the battery level. Planned for after the first release.
 
-**NVIDIA:** the driver in Debian's own repository does not support the RTX 50 series, so the installer detects the card and uses NVIDIA's official Debian repository. Without an NVIDIA card, nothing is downloaded.
+**NVIDIA:** the driver in Debian's own repository does not support the RTX 50 series, so a module offered only on a PC with such a card uses NVIDIA's official Debian repository. Nothing but the driver may come from there, and the signing key ships with Yurt OS. The driver is built on the PC (about three minutes in our test); Secure Boot must be off for now, because the kernel refuses a module it cannot verify. Not yet tested on a real card. Without an NVIDIA card, nothing is downloaded.
 
 ## 10. Interface
 - **Bar:** three parts, in three styles: Separate / **Joined (default)** / Single. The indicators on the right can be chosen; the default is sound, Wi-Fi and battery.
@@ -94,6 +94,8 @@ Starts when a game goes full screen, or by hand. A game is a program whose menu 
 
 ## 11. Installation, language, updates
 - Boots from USB to try, and installs if wanted. A clear warning appears before a disk is erased.
+- **Disk:** Btrfs with the subvolumes `@` (system, with its kernels) and `@home`. The start menu lives on the EFI partition, also on BIOS computers, because it has to count failed starts there.
+- **Going back:** before an update `@` is kept as `@old`. After it, three starts may fail to reach the desktop; then `@old` starts and becomes `@`.
 - **English is the default language everywhere.** Other languages are language packs chosen during installation. Turkish comes first. At most two languages are active at once.
 - Chrome is not distributed. A button downloads it from Google.
 - Automatic updates are on by default: once a day, when the PC is idle. Major versions ask first. A broken update is rolled back.
@@ -103,9 +105,9 @@ Starts when a game goes full screen, or by hand. A game is a program whose menu 
 2. **Bar and pill** (done)
 3. Menu, control panel, calendar, lock screen (written; joining a Wi-Fi network still to be tested on a real card)
 4. Tasks, Settings, Files (done; tested on the 2011 laptop)
-5. Suspending apps (done), modules and Game mode (written; full speed to be tested on a real PC), NVIDIA
-6. Installer, updates, rollback
-7. App installer
+5. Suspending apps (done), modules and Game mode (written; full speed to be tested on a real PC), NVIDIA (written; needs a real card)
+6. Installer, updates, rollback (written, tested on virtual PCs; updates for our own programs are missing)
+7. App installer (a first list; opening downloaded packages is missing)
 8. Testing and first release
 9. Later: controller module, TV mode, modules by others
 

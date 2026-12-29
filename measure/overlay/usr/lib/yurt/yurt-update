@@ -1,0 +1,63 @@
+#!/bin/bash
+# Updates of an installed system, run by systemd as root: yurt-update daily | check | run | good | auto-on | auto-off
+# Before an update the system is kept as the subvolume @old. The start menu goes back to it when the new one does not
+# reach the desktop (see yurt-boot); `good` then makes that permanent and does not try the same update again.
+# For Settings: /run/yurt/update holds "PERCENT" while it works; /var/lib/yurt/update/* holds what is known.
+set -uo pipefail; export LC_ALL=C.UTF-8 DEBIAN_FRONTEND=noninteractive
+{
+V=/var/lib/yurt/update; ENV=/boot/efi/grub/grubenv; TOP=/run/yurt/top; mkdir -p $V /run/yurt
+progress(){ echo "$*" > /run/yurt/update.new; mv /run/yurt/update.new /run/yurt/update; }
+note(){ echo "$2" > "$V/$1"; }
+top(){ mkdir -p $TOP; mountpoint -q $TOP || mount -o subvolid=5 "$(findmnt -no SOURCE / | sed 's/\[.*//')" $TOP; }
+finish(){ mountpoint -q $TOP && umount $TOP; rm -f /run/yurt/update; }
+trial(){ grub-editenv $ENV list | sed -n 's/^trial=//p'; }
+fail(){ note failed "$1"; echo "yurt-update: $1" >&2; exit 1; }
+waiting(){ apt-get -s upgrade --with-new-pkgs 2>/dev/null | awk '/^Inst /{print $2, $0}' | sed -E 's/^([^ ]+) .*\(([^ ]+) .*/\1 \2/' | sort; }
+check(){
+  progress 1; apt-get update -o APT::Update::Error-Mode=any > /run/yurt/update.log 2>&1 || fail internet
+  rm -f $V/failed; date +%s > $V/checked; waiting > $V/waiting
+}
+run(){
+  check; [ -s $V/waiting ] || return 0
+  cmp -s $V/waiting $V/refused && return 0 # this one did not start last time
+  [ "$(df --output=avail -m / | tail -1)" -gt 3000 ] || fail space
+  progress 3; apt-get upgrade -y --with-new-pkgs --no-install-recommends --download-only >> /run/yurt/update.log 2>&1 || fail internet
+  progress 30; top || fail disk
+  # several updates without a restart in between: keep the last system that is known to start
+  if [ -z "$(trial)" ]; then
+    rm -rf $TOP/@next 2>/dev/null; btrfs -q subvolume snapshot / $TOP/@next || fail disk
+    [ ! -d $TOP/@old ] || btrfs -q subvolume delete $TOP/@old || fail disk
+    mv $TOP/@next $TOP/@old && sync || fail disk
+  fi
+  cp $V/waiting $V/tried; rm -f /run/yurt/dpkg; mkfifo /run/yurt/dpkg
+  while IFS=: read -r _ _ p _; do p=${p%.*}; progress $((30 + ${p:-0} * 65 / 100)); done < /run/yurt/dpkg & 
+  apt-get upgrade -y --with-new-pkgs --no-install-recommends -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -o APT::Status-Fd=5 5> /run/yurt/dpkg >> /run/yurt/update.log 2>&1; r=$?
+  wait; rm -f /run/yurt/dpkg
+  [ $r = 0 ] || { dpkg --configure -a >> /run/yurt/update.log 2>&1; apt-get -y -f install >> /run/yurt/update.log 2>&1 || r=2; }
+  apt-get clean; sync; grub-editenv $ENV set trial=3; date +%s > $V/restart; [ $r != 2 ] || fail install
+  waiting > $V/waiting; rm -f $V/back
+}
+good(){
+  # the desktop has to be up, and still be up half a minute later
+  for _ in $(seq 120); do compgen -G '/run/user/*/desktop-started' > /dev/null && break; sleep 5; done
+  compgen -G '/run/user/*/desktop-started' > /dev/null || exit 1; sleep "${WAIT:-30}"; pgrep -x yurt-shell > /dev/null || exit 1
+  rm -f $V/restart
+  if [ "$(findmnt -no FSROOT /)" = /@old ]; then
+    top || exit 1; [ ! -d $TOP/@bad ] || btrfs -q subvolume delete $TOP/@bad
+    cp "$TOP/@$V/tried" $V/refused 2>/dev/null
+    mv $TOP/@ $TOP/@bad && mv $TOP/@old $TOP/@ || exit 1; sync
+    btrfs -q subvolume delete $TOP/@bad; date +%s > $V/back
+  fi
+  [ -z "$(trial)" ] || grub-editenv $ENV unset trial
+}
+exec 9> /run/yurt/update.lock; [ "${1:-}" = good ] || flock -n 9 || exit 0
+trap finish EXIT
+case ${1:-} in
+daily) # quietly; not on battery, not while a game runs
+  [ ! -e $V/off ] || exit 0; ! compgen -G '/run/user/*/yurt-gaming' > /dev/null || exit 0
+  for p in /sys/class/power_supply/*/; do [ "$(cat "$p/type" 2>/dev/null)" = Mains ] && [ "$(cat "$p/online")" = 0 ] && exit 0; done
+  run;;
+check) check;; run) run;; good) good;; auto-on) rm -f $V/off;; auto-off) touch $V/off;; *) exit 2;;
+esac
+exit
+}
