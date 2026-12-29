@@ -27,9 +27,9 @@ hardware(){
   [ -n "$K" ] || { echo "Boot: $(systemd-analyze 2>/dev/null | head -1)"; echo "Missing firmware:"; dmesg 2>/dev/null | grep -iE 'firmware.*(fail|error)|failed to load' | sed 's/^/  /' | head -8; }
 }
 idle(){
-  local r t; r=$(used); t=$((r+SHELL_MB))
+  local r t; r=$(used); t=$r
   echo "RAM (idle): $r MB"
-  echo "With shell: $t MB  ($SHELL_MB MB added for the shell we have not written yet)"
+  grep -qsx yurt-shell "$K"/proc/[0-9]*/comm || { t=$((r+SHELL_MB)); echo "With shell: $t MB  (our shell is not running, $SHELL_MB MB added for it)"; }
   if grep -q "^text console" "$K/run/user/1000/renderer" 2>/dev/null; then echo "RESULT: NOT MEASURED (the desktop did not start, the real number is higher)"
   elif [ "$t" -le $LIMIT ]; then echo "RESULT: UNDER THE LIMIT ($LIMIT MB)"; else echo "RESULT: OVER THE LIMIT ($LIMIT MB)"; fi
   echo; echo "RAM users:"; processes; echo; hardware; echo; echo "Memory details:"

@@ -31,6 +31,9 @@ fi
 # our files and settings
 grep -q '^yurt:' "$ROOT/etc/passwd" || { chroot "$ROOT" useradd -m -u 1000 -s /bin/bash -G video,input,render,audio,sudo yurt; chroot "$ROOT" passwd -q -d yurt; }
 tar -C "$B/overlay" --owner=0 --group=0 --mode=u+w,go-w -c . | tar -C "$ROOT" --no-overwrite-dir -x
+# our shell, with its language packs
+(cd "$B/../shell" && cargo build --release --locked --target-dir "$WORK/shell")
+install -Dm755 "$WORK/shell/release/yurt-shell" "$ROOT/usr/bin/yurt-shell"; install -Dm644 -t "$ROOT/usr/share/yurt/lang" "$B"/../shell/lang/*.conf
 [ -z "${DEV:-}" ] || cp "$B"/dev/usr/local/bin/* "$ROOT/usr/local/bin/"  # see dev/
 chroot "$ROOT" chown -R yurt:yurt /home/yurt; chmod 440 "$ROOT/etc/sudoers.d/yurt"
 echo yurt > "$ROOT/etc/hostname"; printf '127.0.0.1 localhost yurt\n' > "$ROOT/etc/hosts"; echo LANG=C.UTF-8 > "$ROOT/etc/default/locale"

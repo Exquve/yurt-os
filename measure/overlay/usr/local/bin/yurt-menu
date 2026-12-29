@@ -31,20 +31,18 @@ get_chrome(){
     rm -f /tmp/chrome.deb; sudo apt-get clean
   fi
 }
-chrome(){ # gpu or cpu: what decodes the video
-  local flag=--enable-features=AcceleratedVideoDecodeLinuxGL; [ "$1" = cpu ] && flag=--disable-accelerated-video-decode
+chrome(){ # Chrome keeps its own video settings, as on Debian and Ubuntu
   get_chrome || return
-  pkill -x chrome && sleep 3 # flags only apply to a fresh start
-  google-chrome-stable --no-first-run --ozone-platform=wayland "$flag" --enable-logging=stderr https://www.youtube.com >"$OUT/chrome-$1.txt" 2>&1 &
+  google-chrome-stable --no-first-run --ozone-platform=wayland --enable-logging=stderr https://www.youtube.com >"$OUT/chrome.txt" 2>&1 &
   echo "Chrome is starting. Play a video (not full screen), come back to this window and choose 3."
 }
 sound(){ echo "Playing a short sound..."; if pw-play /usr/share/yurt/sound.wav 2>/dev/null; then echo "Sent. If you heard it, audio works."; else echo "Could not play the sound."; fi; }
 last=$(find "$OUT" -maxdepth 1 -name 'report-*.txt' 2>/dev/null | sort -V | tail -1)
 [ -n "$last" ] && { head -14 "$last" | tr -d '\r'; echo; echo "Full report on the USB drive: ${last##*/}"; }
 while :; do
-  printf '\nWhat next?\n  1  Connect to Wi-Fi\n  2  Chrome, video decoded by the graphics card\n  3  Measure while a video plays (30 seconds)\n  4  Test the sound\n  5  Restart to measure idle RAM again\n  6  Chrome, video decoded by the CPU\n  0  Shut down\n'
-  command -v yurt-remote >/dev/null && echo "  7  Let Claude work on this computer (asks you to sign in)"
+  printf '\nWhat next?\n  1  Connect to Wi-Fi\n  2  Chrome\n  3  Measure while a video plays (30 seconds)\n  4  Test the sound\n  5  Restart to measure idle RAM again\n  0  Shut down\n'
+  command -v yurt-remote >/dev/null && echo "  6  Let Claude work on this computer (asks you to sign in)"
   read -rp "Your choice: " s || exit 0
-  case $s in 1) wifi; pause;; 2) chrome gpu; pause;; 6) chrome cpu; pause;; 7) command -v yurt-remote >/dev/null && get_chrome && yurt-remote; pause;; 3) echo "Measuring, keep the video playing..."; sudo yurt-measure video > /tmp/video.txt; head -8 /tmp/video.txt; pause;; 4) sound; pause;;
+  case $s in 1) wifi; pause;; 2) chrome; pause;; 6) command -v yurt-remote >/dev/null && get_chrome && yurt-remote; pause;; 3) echo "Measuring, keep the video playing..."; sudo yurt-measure video > /tmp/video.txt; head -8 /tmp/video.txt; pause;; 4) sound; pause;;
     5) sudo systemctl reboot; exit;; 0) sudo -n systemctl poweroff 2>/dev/null; exit 0;; *) echo "Type a number from the list.";; esac
 done

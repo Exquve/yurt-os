@@ -2,3 +2,4 @@
 *.img.xz
 /out/
 /measure/build/
+/shell/target/

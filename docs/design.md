@@ -12,6 +12,7 @@ Windows and ready-made Linux desktops use a lot of memory even when idle. In Yur
 3. Modules the user installs may go over the limit. Their memory use is shown before installation.
 4. Our shell uses at most 25 MB.
 5. A closed panel does not run. The menu, control panel, calendar, Files and Settings load when opened and leave memory when closed.
+6. **Follow established standards.** Where Debian, Ubuntu, Windows or macOS have a proven way, such as Chrome's video settings, we use it. A default is not changed because of a short test on one PC.
 
 ## 3. Not planned
 - Writing our own kernel or building a custom one
@@ -96,8 +97,8 @@ Starts when a game goes full screen, or by hand. The bar and panels are unloaded
 - Automatic updates are on by default: once a day, when the PC is idle. Major versions ask first. A broken update is rolled back.
 
 ## 12. Order of work
-1. **USB measurement image** (in progress)
-2. Bar and pill
+1. USB measurement image (done)
+2. **Bar and pill** (in progress)
 3. Menu, control panel, calendar, lock screen
 4. Tasks, Settings, Files
 5. Suspending apps, modules, Game mode, NVIDIA
@@ -109,5 +110,4 @@ Starts when a game goes full screen, or by hand. The bar and panels are unloaded
 ## 13. Still unknown
 - Idle memory at Full HD on real Intel graphics
 - Idle memory the NVIDIA driver needs on an RTX 50 series card
-- Why YouTube playback sometimes stops with an error on Intel HD 3000. That chip decodes H.264 but not VP9 or AV1
 - Behaviour on a real hard disk when memory demand is far beyond RAM

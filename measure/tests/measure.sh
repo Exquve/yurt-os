@@ -17,4 +17,6 @@ check "$(run)" "Drawn by: CPU" "software drawing is reported"
 echo "text console (the desktop did not start)" > "$T/run/user/1000/renderer"; check "$(run)" "RESULT: NOT MEASURED" "no verdict without a desktop"
 mkdir -p "$T/proc/42"; echo tester > "$T/proc/42/comm"; printf 'Pss: 20480 kB\nPss_Anon: 5120 kB\nPss_File: 14336 kB\nPss_Shmem: 1024 kB\n' > "$T/proc/42/smaps_rollup"
 check "$(run)" "    20 MB   own     6 MB  tester" "own memory is separate from file cache"
+mkdir -p "$T/proc/43"; echo yurt-shell > "$T/proc/43/comm"; mem 240
+c=$(run); if grep -q "With shell" <<<"$c"; then echo "FAIL: shell counted twice"; H=1; else echo "ok: a running shell is not counted twice"; fi
 exit $H

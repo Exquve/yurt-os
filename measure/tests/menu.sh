@@ -39,11 +39,10 @@ fake google-chrome-stable <<'X'
 #!/bin/bash
 echo "chrome $*" >> "$CALLS"; echo "a chrome message" >&2
 X
-printf '2\n\n6\n\n0\n' | menu >/dev/null; sleep 1
-check "$(grep chrome "$CALLS" | head -1)" "--enable-features=AcceleratedVideoDecodeLinuxGL" "Chrome with graphics card decoding"
-check "$(grep chrome "$CALLS" | tail -1)" "--disable-accelerated-video-decode" "Chrome with CPU decoding"
-check "$(cat "$T/chrome-gpu.txt")" "a chrome message" "log of the first mode"; check "$(cat "$T/chrome-cpu.txt")" "a chrome message" "log of the second mode"
-if grep -q '  7  ' <<<"$(printf '0\n' | menu)"; then echo "FAIL: remote option shown without the tool"; H=1; else echo "ok: no remote option in normal images"; fi
-fake yurt-remote <<<$'#!/bin/bash\necho REMOTE'; check "$(printf '7\n\n0\n' | menu)" REMOTE "remote option in developer images"
+printf '2\n\n0\n' | menu >/dev/null; sleep 1
+check "$(grep chrome "$CALLS")" "--ozone-platform=wayland" "Chrome starts"; check "$(cat "$T/chrome.txt")" "a chrome message" "Chrome log"
+if grep -qE 'accelerated|Accelerated' "$CALLS"; then echo "FAIL: Chrome's video settings changed"; H=1; else echo "ok: Chrome keeps its own video settings"; fi
+if grep -q '  6  ' <<<"$(printf '0\n' | menu)"; then echo "FAIL: remote option shown without the tool"; H=1; else echo "ok: no remote option in normal images"; fi
+fake yurt-remote <<<$'#!/bin/bash\necho REMOTE'; check "$(printf '6\n\n0\n' | menu)" REMOTE "remote option in developer images"
 for n in 0 9 abc; do check "$(printf '1\n%s\n\n0\n' "$n" | menu)" "not in the list" "bad number: $n"; done
 exit $H

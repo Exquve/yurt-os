@@ -1,0 +1,23 @@
+#!/bin/bash
+# Runs the shell in an invisible labwc session and checks it from outside.
+# Usage: tests.sh [program]. Needs labwc, foot, wlrctl, libnotify-bin and dbus. Pictures: SHOTS=directory (needs grim).
+[ -n "${INSIDE:-}" ] || { INSIDE=1 exec dbus-run-session "$0" "$(realpath "${1:-$(dirname "$0")/target/release/yurt-shell}")" 2> >(grep -v dbus-daemon >&2); }
+T=$(mktemp -d); H=0; mkdir -m 700 "$T/run"
+export HOME=$T XDG_CONFIG_HOME=$T/.config XDG_RUNTIME_DIR=$T/run WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1
+check(){ if [ "$1" "$2" "$3" ]; then echo "ok: $4"; else echo "FAIL: $4 ($1 $2 $3)"; H=1; fi; }
+shot(){ [ -z "${SHOTS:-}" ] || grim "$SHOTS/$1.png"; }
+point(){ wlrctl pointer move -9000 -9000; wlrctl pointer move "$1" "$2"; }
+labwc >"$T/labwc.log" 2>&1 & L=$!; trap 'kill $P $L 2>/dev/null; wait 2>/dev/null; rm -rf "$T"' EXIT
+for _ in $(seq 50); do W=$(ls "$T/run" | grep -m1 -x 'wayland-[0-9]*') && break; sleep .1; done; export WAYLAND_DISPLAY=$W
+"$1" 2>"$T/shell.log" & P=$!; sleep 1
+ticks(){ awk '{print $14+$15}' "/proc/$P/stat"; }
+check "$(ls "$T/run" | grep -c yurt-shell.sock)" = 1 "listens for volume and brightness keys"
+foot sleep 60 >/dev/null 2>&1 & sleep .8; shot app
+"$1" volume up 2>/dev/null; "$1" light up 2>/dev/null; kill -0 $P; check $? = 0 "survives missing sound and brightness"
+timeout 5 notify-send -w -t 700 Title "Body <b>bold</b>"; check $? = 0 "a notification closes by itself"
+notify-send -w -A default=Open Title Body > "$T/action" & N=$!; sleep .8; shot note
+point 640 678; wlrctl pointer click left; timeout 3 tail --pid=$N -f /dev/null; check "$(cat "$T/action")" = default "clicking a notification opens its app"
+head -c 200000 /dev/urandom | base64 -w0 | head -c 100000 | xargs -0 -n1 notify-send X 2>/dev/null; notify-send -t 1 " " ""; sleep .5; kill -0 $P; check $? = 0 "survives a huge and an empty notification"
+a=$(ticks); sleep 5; check $(($(ticks) - a)) -le 1 "does nothing while nothing changes"
+check "$(awk '/VmRSS/{print $2}' "/proc/$P/status")" -lt 25600 "under 25 MB"
+cat "$T/shell.log"; exit $H
