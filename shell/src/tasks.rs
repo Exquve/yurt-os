@@ -116,7 +116,7 @@ fn disks(text: &str) -> u64 {
 }
 
 /// Bytes received and sent on real network cards.
-fn net(text: &str) -> u64 {
+pub fn net(text: &str) -> u64 {
     text.lines()
         .filter_map(|l| {
             let (name, rest) = l.split_once(':')?;
@@ -235,6 +235,10 @@ impl Tasks {
         self.at = Some(Instant::now());
 
         let mut rows: Vec<Row> = sum.into_values().collect();
+        for r in &mut rows {
+            // parts of it may have been started elsewhere
+            r.memory = r.memory.max(crate::sleep::memory(&r.id).unwrap_or(0));
+        }
         // most memory first, without jumping about for small changes
         rows.sort_by(|a, b| (b.memory / 20_000_000, &a.id).cmp(&(a.memory / 20_000_000, &b.id)));
         self.system = Use2 {
@@ -292,6 +296,7 @@ impl Tasks {
                 let state = match n {
                     _ if stuck => l.t("Does not answer").to_string(),
                     _ if self.asked.contains_key(&row.id) => l.t("Closing…").to_string(),
+                    _ if crate::sleep::asleep(&row.id) => l.t("Asleep").to_string(),
                     0 => l.t("Running in background").to_string(),
                     1 => l.t("1 window open").to_string(),
                     n => l.tn("{n} windows open", n),
@@ -401,6 +406,7 @@ impl App for Tasks {
             Act::End(id) => {
                 let Some(row) = self.rows.iter().find(|r| r.id == id) else { return };
                 let mine: Vec<_> = cx.windows.iter().filter(|w| w.app.eq_ignore_ascii_case(&id)).collect();
+                crate::sleep::wake(&id); // or it could not hear the request
                 let force = self.stuck(&id);
                 if !force && !mine.is_empty() {
                     // the app itself closes, so it can ask about unsaved work

@@ -769,7 +769,7 @@ impl Shell {
         match a {
             Act::Start(i) => {
                 if let Some((app, _)) = self.panel.as_ref().and_then(|p| p.apps.get(i)) {
-                    apps::start(&app.exec);
+                    crate::sleep::start(app, None);
                 }
                 self.close_panel();
             }

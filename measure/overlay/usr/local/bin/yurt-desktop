@@ -3,7 +3,9 @@
 # fails too, measures on the text console. labwc's autostart file reports a successful
 # start by creating "desktop-started".
 R=${XDG_RUNTIME_DIR:-/tmp}; D=$R/renderer; L=$HOME/labwc.log; rm -f "$R/desktop-started"
-echo "graphics card" > "$D"
+# a virtual PC without 3D: Mesa's software renderer crashed the desktop there, and the CPU renderer is lighter
+sudo dmesg | grep -q '\[drm\] features: -virgl' && export WLR_RENDERER=pixman
+echo "${WLR_RENDERER:+CPU, instead of the }graphics card" > "$D"
 labwc -V > "$L" 2>&1 && exit 0
 [ -e "$R/desktop-started" ] && exit 1
 echo "CPU (could not start on the graphics card)" > "$D"; mv "$L" "$L.gpu" 2>/dev/null

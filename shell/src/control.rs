@@ -97,11 +97,19 @@ pub fn run(args: &[String]) -> Result<(), String> {
             crate::window::run(|w, l| crate::files::Files::new(w, l, to))
         }
         ["wallpaper"] => crate::wallpaper::show(),
+        ["start", id] => {
+            crate::sleep::start(&crate::apps::find(id, "en").ok_or(format!("no app named {id}"))?, None);
+            Ok(())
+        }
+        ["awake"] => {
+            crate::sleep::wake_all();
+            Ok(())
+        }
         ["lock"] => crate::lock::run(),
         ["lock-screen"] => crate::lock::screen(),
         ["power", "off"] => power("poweroff"),
         ["power", "restart"] => power("reboot"),
-        _ => Err("Usage: yurt-shell [volume up|down|mute|read|set N] [light up|down|set N] [open menu|control|day] [power off|restart] [lock] [tasks|settings|files [folder]] [wallpaper]".into()),
+        _ => Err("Usage: yurt-shell [volume up|down|mute|read|set N] [light up|down|set N] [open menu|control|day] [power off|restart] [lock] [tasks|settings|files [folder]] [wallpaper] [start APP] [awake]".into()),
     }
 }
 

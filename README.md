@@ -33,6 +33,8 @@ It also contains the three apps every desktop needs:
 | Settings | Super+I | wallpaper, bar, motion, text size, screen, sound, internet, notifications, language, time |
 | Tasks | Ctrl+Shift+Esc | what each app uses, closes or stops it; Advanced adds graphs, disk and network |
 
+An app whose windows are all minimised sleeps after a minute: it uses no CPU, and its memory is compressed when RAM is short. An app that plays sound, uses the network or the disk, works, or holds copied text stays awake. So do terminals. A sleeping app cannot show notifications; choose the apps that must stay awake in Settings > Apps.
+
 Files never writes over an existing file: a name that is taken gets a number. Deleting moves to the trash; only the trash can delete for good, and it asks twice.
 
 A closed panel or app uses no memory. Volume and brightness keys and the shortcuts above run `yurt-shell` commands; `yurt-shell help` lists them. The shell draws by itself without a UI toolkit, and does nothing while nothing changes. In our tests it used under 6 MB of RAM.
@@ -55,6 +57,8 @@ Settings are in `~/.config/yurt/shell.conf`, one `key = value` per line:
 | `notifications` | `on` (default), `silent` |
 | `night` | `off` (default), `on` |
 | `tasks` | `simple` (default), `advanced` |
+| `sleep` | `on` (default), `off`: minimised apps sleep |
+| `awake` | apps that never sleep, such as `google-chrome` |
 | `pins` | apps always shown, such as `google-chrome,foot` |
 | `indicators` | what the right side shows: `volume,wifi,battery` |
 
@@ -93,10 +97,11 @@ shell/tests.sh                                        # the desktop shell in a h
 measure/tests/measure.sh                              # measurement program, fake /proc
 measure/tests/menu.sh                                 # desktop start and menu
 sudo measure/tests/boot.sh out/yurt-measure.img bios  # boots in QEMU; also: uefi
+sudo measure/tests/sleep.sh out/yurt-measure.img      # minimised apps sleep, busy ones do not
 sudo measure/tests/wifi.sh out/yurt-measure.img       # joins a virtual access point
 ```
 
-The last two need `qemu-system-x86` and `ovmf`.
+The last three need `qemu-system-x86` and `ovmf`.
 
 ### Security
 

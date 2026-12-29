@@ -2,7 +2,7 @@
 //! show what is happening. Nothing is drawn while nothing changes.
 use crate::{
     apps, bus::{Bus, Event, Note, Track}, config::{Config, Style}, control, draw::{Canvas, Color, Image, Ink, Rect, Weight},
-    icons, lang::Lang, motion::{self, Spring, Tone}, night::Night, system::{self, Net}, windows::{HasWindows, Window, Windows},
+    icons, lang::Lang, motion::{self, Spring, Tone}, night::Night, clip::Clip, sleep::{self, Sleep}, system::{self, Net}, windows::{HasWindows, Window, Windows},
 };
 use panel::{Act, Kind, Panel};
 use smithay_client_toolkit::{
@@ -21,6 +21,7 @@ use smithay_client_toolkit::{
     shm::{Shm, ShmHandler, slot::SlotPool},
 };
 use std::{os::{fd::{AsFd, AsRawFd}, unix::net::UnixDatagram}, time::{Duration, Instant}};
+use wayland_protocols_wlr::data_control::v1::client::{zwlr_data_control_device_v1::ZwlrDataControlDeviceV1, zwlr_data_control_manager_v1::ZwlrDataControlManagerV1};
 use wayland_protocols_wlr::gamma_control::v1::client::{zwlr_gamma_control_manager_v1::ZwlrGammaControlManagerV1, zwlr_gamma_control_v1::ZwlrGammaControlV1};
 use wayland_protocols_wlr::foreign_toplevel::v1::client::zwlr_foreign_toplevel_manager_v1::ZwlrForeignToplevelManagerV1;
 
@@ -132,6 +133,11 @@ pub struct Shell {
     past: Vec<(String, Note)>,
     gamma: Option<ZwlrGammaControlManagerV1>,
     nights: Vec<ZwlrGammaControlV1>,
+    sleep: Sleep,
+    /// The app that holds the copied text
+    pub copied: Option<String>,
+    clips: Option<ZwlrDataControlManagerV1>,
+    clip: Option<ZwlrDataControlDeviceV1>,
     /// A slider was moved: brightness or volume, and the new value
     pending: Option<(bool, u32)>,
     next_set: Instant,
@@ -210,10 +216,15 @@ pub fn run() -> Result<(), String> {
         past: vec![],
         gamma: globals.bind(&qh, 1..=1, Night).ok(),
         nights: vec![],
+        sleep: Sleep::default(),
+        copied: None,
+        clips: globals.bind(&qh, 1..=2, Clip).ok(),
+        clip: None,
         pending: None,
         next_set: now,
     };
     s.quiet = s.config.quiet;
+    sleep::wake_all(); // left over from a crash
     s.pin_apps();
     s.open_layer(&qh);
     s.own(&["volume", "read"]);
@@ -319,6 +330,20 @@ impl Shell {
         }
     }
 
+    /// Apps that may sleep: every window is minimised, and nothing speaks against it.
+    fn hidden(&self) -> std::collections::HashSet<String> {
+        if !self.config.sleep {
+            return Default::default();
+        }
+        let awake = |id: &str| id.starts_with("yurt-") || self.copied.as_deref() == Some(id) || self.config.awake.iter().any(|a| a == id);
+        self.windows
+            .iter()
+            .map(|w| &w.app)
+            .filter(|id| !awake(id) && self.windows.iter().all(|w| w.app != **id || w.minimised))
+            .filter(|id| self.items.iter().any(|i| i.id.eq_ignore_ascii_case(id) && i.app.as_ref().is_some_and(|a| !a.terminal)))
+            .cloned()
+            .collect()
+    }
     fn count_windows(&mut self) {
         for i in &mut self.items {
             (i.open, i.active) = (0, false);
@@ -340,6 +365,8 @@ impl Shell {
         for i in &mut self.items {
             i.show.to(1.0);
         }
+        let hidden = self.hidden();
+        self.sleep.wake_others(&hidden);
         self.dirty = true;
     }
 
@@ -349,7 +376,7 @@ impl Shell {
             it.lift.jump(-6.0);
             it.lift.to(0.0);
             if let Some(a) = &it.app {
-                apps::start(&a.exec);
+                sleep::start(a, None);
             }
             return;
         }
@@ -485,6 +512,8 @@ impl Shell {
     }
 
     fn read_status(&mut self) {
+        let hidden = self.hidden();
+        self.sleep.check(hidden);
         let (net, battery) = (system::net("/sys", "/proc"), system::battery("/sys"));
         if (net, battery) != (self.net, self.battery) {
             (self.net, self.battery) = (net, battery);
@@ -1160,6 +1189,9 @@ impl SeatHandler for Shell {
         }
         if c == Capability::Keyboard && self.panel.as_ref().is_some_and(|p| !p.closing) && self.keyboard.is_none() {
             self.keyboard = self.seats.get_keyboard(qh, &seat, None).ok();
+        }
+        if let (None, Some(m)) = (&self.clip, &self.clips) {
+            self.clip = Some(m.get_data_device(&seat, qh, Clip));
         }
         self.seat = Some(seat);
     }

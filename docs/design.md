@@ -60,6 +60,8 @@ These figures come from a virtual machine, without a graphics driver. The first 
 - **Window closed:** the app quits.
 - **Minimised:** the app is suspended, uses no CPU, and its memory is compressed.
 - **Left alone:** apps that play sound, download, or have unsaved work. When in doubt, an app is not suspended.
+- **How:** apps start in their own systemd scope, and the kernel freezes that scope. It happens after one quiet minute: under 3% of one CPU core, almost no writing or network traffic on the whole computer, and no open sound stream. Unsaved work cannot be detected, but a sleeping app keeps it in memory and is never closed for sleeping.
+- **Never:** terminals, our own apps, the app that holds the copied text, and apps switched off in Settings > Apps.
 - The task manager shows "Running in background" and "Asleep", with **Stop** and **Quit** buttons.
 
 **When memory runs out:** first compress, then move to disk, then warn in the pill. If that is not enough, the app asking for the most memory is closed. Audio, the window manager and the shell are protected.
@@ -100,8 +102,8 @@ Starts when a game goes full screen, or by hand. The bar and panels are unloaded
 1. USB measurement image (done)
 2. **Bar and pill** (done)
 3. Menu, control panel, calendar, lock screen (written; joining a Wi-Fi network still to be tested on a real card)
-4. Tasks, Settings, Files (written; to be tested on a real PC)
-5. Suspending apps, modules, Game mode, NVIDIA
+4. Tasks, Settings, Files (done; tested on the 2011 laptop)
+5. Suspending apps (done; to be tested on a real PC), modules, Game mode, NVIDIA
 6. Installer, updates, rollback
 7. App installer
 8. Testing and first release

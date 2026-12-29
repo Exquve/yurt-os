@@ -2,7 +2,7 @@
 use crate::{apps, config::Config, draw::{Color, Photo, Rect, Weight}, icons, lang::Lang, window::{App, CARD, Cx, DARK, Keysym, Ui, Wake}};
 use drives::Drive;
 use ops::Progress;
-use std::{collections::{HashMap, HashSet}, fs, path::{Path, PathBuf}, sync::{Arc, atomic::Ordering::Relaxed, mpsc::{Receiver, Sender, channel}}, time::{Duration, SystemTime}};
+use std::{collections::{HashMap, HashSet, VecDeque}, fs, path::{Path, PathBuf}, sync::{Arc, Condvar, Mutex, atomic::Ordering::Relaxed, mpsc::{Receiver, Sender, channel}}, time::{Duration, SystemTime}};
 
 mod drives;
 mod ops;
@@ -87,12 +87,43 @@ pub struct Files {
     message: Option<String>,
     counts: HashMap<PathBuf, usize>,
     photos: HashMap<PathBuf, Option<Photo>>,
-    want: Option<Sender<PathBuf>>,
+    want: Option<Arc<Wanted>>,
     drives: Vec<Drive>,
     work: Option<Arc<Progress>>,
     news: (Sender<News>, Receiver<News>),
     apps: Option<Vec<(apps::App, String)>>,
     cols: usize,
+}
+
+/// Pictures that are on the screen and still missing. What was scrolled past is not in it any more.
+#[derive(Default)]
+struct Wanted {
+    list: Mutex<(VecDeque<PathBuf>, HashSet<PathBuf>)>,
+    news: Condvar,
+}
+impl Wanted {
+    fn clear(&self) {
+        self.list.lock().iter_mut().for_each(|l| l.0.clear());
+    }
+    fn add(&self, p: &Path) {
+        if let Ok(mut l) = self.list.lock()
+            && !l.1.contains(p)
+        {
+            l.0.push_back(p.into());
+            self.news.notify_one();
+        }
+    }
+    fn next(&self) -> Option<PathBuf> {
+        let mut l = self.news.wait_while(self.list.lock().ok()?, |l| l.0.is_empty()).ok()?;
+        let p = l.0.pop_front()?;
+        l.1.insert(p.clone());
+        Some(p)
+    }
+    fn done(&self, p: &Path) {
+        self.list.lock().iter_mut().for_each(|l| {
+            l.1.remove(p);
+        });
+    }
 }
 
 const TILE: (f32, f32) = (206.0, 132.0);
@@ -215,11 +246,12 @@ impl Files {
     }
 
     /// One worker makes the small pictures, so a folder full of photos never blocks the window.
-    fn painter(&self, wake: &Wake) -> Option<Sender<PathBuf>> {
-        let (tx, rx) = channel::<PathBuf>();
+    fn painter(&self, wake: &Wake) -> Option<Arc<Wanted>> {
         let (news, wake) = (self.news.0.clone(), wake.copy()?);
+        let want = Arc::new(Wanted::default());
+        let mine = want.clone();
         std::thread::spawn(move || {
-            for p in rx {
+            while let Some(p) = mine.next() {
                 let photo = Photo::load(&p, TILE.0 as i32, TILE.1 as i32);
                 // the full picture was large; give that memory back
                 // SAFETY: a plain library call.
@@ -230,7 +262,7 @@ impl Files {
                 wake.now();
             }
         });
-        Some(tx)
+        Some(want)
     }
 
     fn read(&mut self) {
@@ -304,13 +336,10 @@ impl Files {
         }
         let kind = mime(&ending(&it.path));
         let all = self.apps.get_or_insert_with(|| apps::with_types(&Config::load().language));
-        let opens = |k: &str| all.iter().find(|a| a.1.split(';').any(|m| m == k)).map(|a| a.0.exec.clone());
+        let opens = |k: &str| all.iter().find(|a| a.1.split(';').any(|m| m == k)).map(|a| a.0.clone());
         let any_text = kind.starts_with("text/").then(|| opens("text/plain")).flatten();
         match opens(kind).or(any_text) {
-            Some(mut e) => {
-                e.push(it.path.to_string_lossy().into_owned());
-                apps::start(&e);
-            }
+            Some(a) => crate::sleep::start(&a, Some(it.path.to_string_lossy().into_owned())),
             None => self.message = Some(cx.lang.t("No installed app opens this file").into()),
         }
     }
@@ -491,8 +520,7 @@ impl Files {
             && !self.photos.contains_key(&it.path)
             && let Some(w) = &self.want
         {
-            self.photos.insert(it.path.clone(), None);
-            let _ = w.send(it.path.clone());
+            w.add(&it.path);
         }
         if let Some(Some(p)) = self.photos.get(&it.path) {
             ui.photo(p, r, 20.0);
@@ -587,7 +615,12 @@ impl App for Files {
     fn woke(&mut self, cx: &mut Cx) {
         while let Ok(n) = self.news.1.try_recv() {
             match n {
-                News::Photo(p, photo) => drop(self.photos.insert(p, photo)),
+                News::Photo(p, photo) => {
+                    if let Some(w) = &self.want {
+                        w.done(&p);
+                    }
+                    self.photos.insert(p, photo);
+                }
                 News::Done(e, made) => {
                     self.work = None;
                     self.message = e;
@@ -611,6 +644,9 @@ impl App for Files {
     }
 
     fn draw(&mut self, ui: &mut Ui<Act>) {
+        if let Some(w) = &self.want {
+            w.clear();
+        }
         let l = ui.lang;
         ui.clip(Some(Rect::new(0.0, 0.0, 230.0, ui.h)));
         ui.round(Rect::new(1.0, 1.0, 270.0, ui.h - 2.0), 27.0, Color::TEXT.alpha(0.04));
@@ -890,6 +926,18 @@ impl Files {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn visible_pictures_first() {
+        let w = Wanted::default();
+        ["a", "b"].map(|p| w.add(Path::new(p)));
+        assert_eq!(w.next().unwrap(), Path::new("a"));
+        w.clear(); // scrolled on
+        ["a", "c"].map(|p| w.add(Path::new(p)));
+        assert_eq!(w.next().unwrap(), Path::new("c"), "a is being made, b is out of sight");
+        w.done(Path::new("a"));
+        w.add(Path::new("a"));
+        assert_eq!(w.next().unwrap(), Path::new("a"));
+    }
     #[test]
     fn order_and_types() {
         let mut v = ["b10", "a", "b2", "Çay", "d"].map(|n| natural(&apps::fold(n)));

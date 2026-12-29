@@ -9,6 +9,8 @@ pub struct App {
     pub icon: String,
     /// Shown in the menu
     pub listed: bool,
+    /// Work in a terminal can wait silently for hours: it never sleeps
+    pub terminal: bool,
 }
 
 fn data_dirs() -> Vec<PathBuf> {
@@ -61,6 +63,7 @@ pub fn parse(id: &str, text: &str, lang: &str) -> Option<App> {
         name: get(&format!("Name[{lang}]")).or(get("Name")).unwrap_or(id).into(),
         exec,
         icon: get("Icon").unwrap_or(id).into(),
+        terminal: get("Terminal") == Some("true") || get("Categories").is_some_and(|c| c.split(';').any(|c| c == "TerminalEmulator")),
         listed: get("NoDisplay") != Some("true") && get("OnlyShowIn").is_none_or(|o| o.split(';').any(|d| d == "Yurt")),
     })
 }

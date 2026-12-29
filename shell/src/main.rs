@@ -1,6 +1,7 @@
 //! The desktop of Yurt OS: bar, panels, lock screen and its own apps, in one program.
 mod apps;
 mod bus;
+mod clip;
 mod config;
 mod control;
 mod draw;
@@ -12,6 +13,7 @@ mod motion;
 mod night;
 mod settings;
 mod shell;
+mod sleep;
 mod system;
 mod tasks;
 mod wallpaper;

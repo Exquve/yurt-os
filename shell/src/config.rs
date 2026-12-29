@@ -22,6 +22,9 @@ pub struct Config {
     /// A picture's path, or a colour such as #0f1e22
     pub wallpaper: String,
     pub night: bool,
+    /// Minimised apps sleep, except those in `awake`
+    pub sleep: bool,
+    pub awake: Vec<String>,
     /// Tasks opens with graphs
     pub advanced: bool,
 }
@@ -51,6 +54,8 @@ impl Config {
             size: 1.0,
             wallpaper: WALLPAPER.into(),
             night: false,
+            sleep: true,
+            awake: vec![],
             advanced: false,
         };
         for (k, v) in pairs(text) {
@@ -64,7 +69,9 @@ impl Config {
                 }
                 "motion" => c.reduced_motion = v == "reduced",
                 "language" => c.language = v.into(),
-                "pins" => c.pins = v.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect(),
+                "pins" => c.pins = list(v),
+                "awake" => c.awake = list(v),
+                "sleep" => c.sleep = v != "off",
                 "indicators" => {
                     let on = |n| v.split(',').any(|x| x.trim() == n);
                     (c.volume, c.wifi, c.battery) = (on("volume"), on("wifi"), on("battery"));
@@ -89,6 +96,10 @@ impl Config {
     pub fn load() -> Self {
         Self::parse(&std::fs::read_to_string(path()).unwrap_or_default())
     }
+}
+
+fn list(v: &str) -> Vec<String> {
+    v.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()
 }
 
 fn path() -> String {

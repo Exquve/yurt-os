@@ -12,6 +12,7 @@ pub enum Page {
     Sound,
     Internet,
     Notes,
+    Apps,
     Language,
     Time,
     About,
@@ -30,6 +31,7 @@ pub enum Act {
     Language(String),
     Zone(String),
     Networks,
+    Sleeps(String),
 }
 
 struct Output {
@@ -60,6 +62,8 @@ pub struct Settings {
     next_set: Instant,
     pending: Option<(bool, u32)>,
     about: Vec<(&'static str, String)>,
+    /// Apps that can sleep: id and name
+    apps: Vec<(String, String)>,
     news: (std::sync::mpsc::Sender<News>, Receiver<News>),
 }
 
@@ -136,7 +140,7 @@ impl Settings {
         languages.sort();
         Settings {
             page: Page::Look, config: Config::load(), pictures: vec![], asked: false, volume: None, outputs: vec![], light: None, languages,
-            zones: vec![], zone: String::new(), input: String::new(), failed: false, next_set: Instant::now(), pending: None, about: vec![], news: channel(),
+            zones: vec![], zone: String::new(), input: String::new(), failed: false, next_set: Instant::now(), pending: None, about: vec![], apps: vec![], news: channel(),
         }
     }
 
@@ -169,6 +173,7 @@ impl Settings {
                 }
                 self.zone = fs::read_link("/etc/localtime").ok().and_then(|p| Some(p.to_str()?.split("zoneinfo/").nth(1)?.trim_start_matches("Etc/").to_string())).unwrap_or("UTC".into());
             }
+            Page::Apps => self.apps = crate::apps::all(&self.config.language).into_iter().filter(|a| !a.terminal && !a.id.starts_with("yurt-")).map(|a| (a.id, a.name)).collect(),
             Page::About => self.about = about(),
             _ => {}
         }
@@ -278,7 +283,7 @@ impl App for Settings {
         let mut y = 80.0;
         for (icon, name, p) in [
             (icons::PICTURE, l.t("Appearance"), Page::Look), (icons::SCREEN, l.t("Screen"), Page::Screen), (icons::VOLUME, l.t("Sound"), Page::Sound),
-            (icons::GLOBE, l.t("Internet"), Page::Internet), (icons::BELL, l.t("Notifications"), Page::Notes), (icons::DOCUMENT, l.t("Language"), Page::Language),
+            (icons::GLOBE, l.t("Internet"), Page::Internet), (icons::BELL, l.t("Notifications"), Page::Notes), (icons::GRID, l.t("Apps"), Page::Apps), (icons::DOCUMENT, l.t("Language"), Page::Language),
             (icons::CLOCK, l.t("Time"), Page::Time), (icons::INFO, l.t("About"), Page::About),
         ] {
             let (r, on) = (Rect::new(20.0, y, 236.0, 46.0), p == self.page);
@@ -382,6 +387,22 @@ impl App for Settings {
                 ui.choice(&[(l.t("On"), Act::Set("notifications", "on")), (l.t("Silent"), Act::Set("notifications", "silent"))], c.quiet as usize, right, mid);
                 y = next;
             }
+            Page::Apps => {
+                let (mid, next) = line(ui, y, l.t("Minimised apps sleep"), l.t("They use no processor and less RAM, and wake at once"), 100.0);
+                ui.switch(c.sleep, right, mid, Act::Set("sleep", if c.sleep { "off" } else { "on" }));
+                y = next;
+                if c.sleep {
+                    ui.text(l.t("Never while playing sound, downloading or working"), Weight::Regular, 14.0, x, y - 8.0, Color::SOFT);
+                    y += 22.0;
+                    ui.text(l.t("May sleep; a sleeping app shows no notifications"), Weight::Medium, 15.0, x, y + 8.0, Color::SOFT);
+                    y += 26.0;
+                    for (id, name) in &self.apps {
+                        let (mid, _) = line(ui, y, name, "", 0.0);
+                        ui.switch(!c.awake.contains(id), right, mid, Act::Sleeps(id.clone()));
+                        y += 48.0;
+                    }
+                }
+            }
             Page::Language => {
                 for (code, name) in &self.languages {
                     y = pick(ui, y, right, name, "", *code == c.language, Act::Language(code.clone()));
@@ -445,6 +466,11 @@ impl App for Settings {
                 }
             }
             Act::Networks => control::tell("open wifi"),
+            Act::Sleeps(id) => {
+                let mut v = self.config.awake.clone();
+                if v.contains(&id) { v.retain(|a| *a != id) } else { v.push(id) }
+                self.set("awake", &v.join(","));
+            }
             Act::Mute => {
                 output("wpctl", &["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"]);
                 let _ = control::run(&["volume".into(), "read".into()]);

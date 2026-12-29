@@ -13,6 +13,7 @@ pub struct Window {
     pub handle: ZwlrForeignToplevelHandleV1,
     pub app: String,
     pub active: bool,
+    pub minimised: bool,
 }
 
 pub struct Windows;
@@ -28,7 +29,7 @@ where
 {
     fn event(&self, s: &mut S, _: &ZwlrForeignToplevelManagerV1, e: manager::Event, _: &Connection, _: &QueueHandle<S>) {
         if let manager::Event::Toplevel { toplevel } = e {
-            s.windows().push(Window { handle: toplevel, app: String::new(), active: false });
+            s.windows().push(Window { handle: toplevel, app: String::new(), active: false, minimised: false });
         }
     }
     fn event_created_child(opcode: u16, qh: &QueueHandle<S>) -> Arc<dyn ObjectData> {
@@ -44,6 +45,7 @@ impl<S: HasWindows> Dispatch2<ZwlrForeignToplevelHandleV1, S> for Windows {
             handle::Event::AppId { app_id } => s.windows()[i].app = crate::apps::of_window(&app_id),
             handle::Event::State { state } => {
                 let on = |v: handle::State| state.as_chunks::<4>().0.iter().any(|c| u32::from_ne_bytes(*c) == v as u32);
+                s.windows()[i].minimised = on(handle::State::Minimized);
                 s.windows()[i].active = on(handle::State::Activated) && !on(handle::State::Minimized);
             }
             handle::Event::Done => s.windows_changed(),
