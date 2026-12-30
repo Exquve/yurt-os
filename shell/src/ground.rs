@@ -18,7 +18,7 @@ pub fn load(wallpaper: &str) {
     let g = match config::colour(wallpaper) {
         Some(c) => vec![c.map(f32::from); W * H],
         None => match picture(if Path::new(wallpaper).is_file() { wallpaper } else { WALLPAPER }) {
-            Some(px) => px.as_chunks::<3>().0.iter().map(|p| p.map(f32::from)).collect(),
+            Some(px) => px.as_chunks::<3>().0.iter().map(|p| lively(p.map(f32::from))).collect(),
             None => return,
         },
     };
@@ -29,7 +29,7 @@ pub fn load(wallpaper: &str) {
 
 fn picture(path: &str) -> Option<Vec<u8>> {
     let m = fs::metadata(path).ok()?;
-    let key = format!("{path} {} {}\n", m.len(), m.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_secs());
+    let key = format!("2 {path} {} {}\n", m.len(), m.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_secs());
     let dir = std::env::var("XDG_CACHE_HOME").unwrap_or(format!("{}/.cache", std::env::var("HOME").unwrap_or_default())) + "/yurt";
     // the lock screen always has our own picture, so that one has its own file
     let file = dir.clone() + if path == WALLPAPER { "/ground" } else { "/ground-own" };
@@ -37,11 +37,17 @@ fn picture(path: &str) -> Option<Vec<u8>> {
         return Some(px);
     }
     let mut px = Photo::load(Path::new(path), W as i32, H as i32)?.px;
-    for _ in 0..4 {
+    for _ in 0..20 {
         px = soften(&px);
     }
     let _ = fs::create_dir_all(dir).and_then(|()| fs::write(file, [key.as_bytes(), &px].concat()));
     Some(px)
+}
+
+/// Dark glass takes the life out of colours, so they start with more of it.
+fn lively(c: [f32; 3]) -> [f32; 3] {
+    let grey = c[0] * 0.3 + c[1] * 0.59 + c[2] * 0.11;
+    c.map(|v| (grey + (v - grey) * 1.45).clamp(0.0, 255.0))
 }
 
 /// Every point becomes the middle of the nine around it.
@@ -49,7 +55,7 @@ fn soften(px: &[u8]) -> Vec<u8> {
     let at = |x: i32, y: i32, k: usize| px[(y.clamp(0, H as i32 - 1) as usize * W + x.clamp(0, W as i32 - 1) as usize) * 3 + k] as u32;
     let mut out = Vec::with_capacity(px.len());
     for (y, x) in (0..H as i32).flat_map(|y| (0..W as i32).map(move |x| (y, x))) {
-        out.extend([0, 1, 2].map(|k| ((-1..=1).flat_map(|j| (-1..=1).map(move |i| (i, j))).map(|(i, j)| at(x + i, y + j, k)).sum::<u32>() / 9) as u8));
+        out.extend([0, 1, 2].map(|k| (((-1..=1).flat_map(|j| (-1..=1).map(move |i| (i, j))).map(|(i, j)| at(x + i, y + j, k)).sum::<u32>() + 4) / 9) as u8));
     }
     out
 }

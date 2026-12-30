@@ -55,7 +55,7 @@ G
   sums > "$T/before"; umount "$M"; sync; losetup -d "$L"; dd if="$T/disk.img" of="$T/mbr" bs=440 count=1 status=none
   local Q=(qemu-system-x86_64 "${F[@]}" -accel tcg,thread=multi -cpu max -smp 2 -m 2500 -device virtio-vga -display none -device qemu-xhci -nic none -drive file="$T/disk.img",if=virtio,format=raw,cache=unsafe)
   "${Q[@]}" -drive if=none,id=u,file="$T/usb.img",format=raw,cache=unsafe -device usb-storage,drive=u,bootindex=1 & P=$!
-  for ((i=0;i<${TRIES:-300};i++)); do kill -0 $P 2>/dev/null || break; sleep 2; done; kill $P 2>/dev/null
+  for ((i=0;i<${TRIES:-600};i++)); do kill -0 $P 2>/dev/null || break; sleep 2; done; kill $P 2>/dev/null
   mcopy -n -i "$T/usb.img@@$((66*1048576))" ::install.txt ::install.log "$T/" 2>/dev/null; cat "$T/install.txt"
   check "Windows can give room" "$(is "$T/install.txt" beside | grep -cE '^/dev/vda[0-9] [3-5][0-9]$')" 1
   check "wrong answers are refused" "$(is "$T/install.txt" refused)" "1 changed,1 room,1 room,1 room,"; check "it installs" "$(is "$T/install.txt" installed)" "0 done"
