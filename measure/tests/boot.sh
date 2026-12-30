@@ -20,19 +20,19 @@ qemu-system-x86_64 -accel tcg,thread=multi -cpu max -smp 2 -m 4096 "${F[@]}" -de
   -drive if=none,id=stick,file="$T/stick.img",format=raw,cache=unsafe -device usb-storage,drive=stick,removable=on -device usb-tablet -qmp unix:"$T/qmp",server,nowait \
   -drive file="$T/disk.img",if=virtio,format=raw -device virtio-vga,xres=${WIDTH:-1920},yres=${HEIGHT:-1080} -display none -nic user -device intel-hda -audiodev none,id=snd -device hda-duplex,audiodev=snd -monitor unix:"$T/mon",server,nowait & Q=$!
 mon(){ python3 -c 'import socket,sys,time;s=socket.socket(socket.AF_UNIX);s.connect(sys.argv[1]);time.sleep(.3);s.sendall((sys.argv[2]+"\n").encode());time.sleep(1.5)' "$T/mon" "$1"; }
-click(){ python3 - "$T/qmp" "$1" "$2" <<'P'
+click(){ python3 - "$T/qmp" "$1" "$2" "${3:-left}" <<'P'
 import json,socket,sys,time
 s=socket.socket(socket.AF_UNIX);s.connect(sys.argv[1]);f=s.makefile("rw")
 def do(c,**a): f.write(json.dumps({"execute":c,"arguments":a})+"\n");f.flush();time.sleep(.3)
 do("qmp_capabilities")
 do("input-send-event",events=[{"type":"abs","data":{"axis":k,"value":int(int(v)*32767/m)}} for k,v,m in (("x",sys.argv[2],1920),("y",sys.argv[3],1080))])
-for d in (True,False): do("input-send-event",events=[{"type":"btn","data":{"down":d,"button":"left"}}])
+for d in (True,False): do("input-send-event",events=[{"type":"btn","data":{"down":d,"button":sys.argv[4]}}])
 P
 }
 report(){ mcopy -n -i "$T/usb.img@@$((66*1048576))" ::report-1.txt "$T/report.txt" 2>/dev/null; }
 for ((i=0;i<${TRIES:-85};i++)); do sleep 3; kill -0 $Q 2>/dev/null || break; report && break; done
 sleep 25; mon "screendump $T/screen.ppm"
-# lock with Super+L, unlock with Enter (this image has no password); the menu below only works when it is open again
+# lock with Super+L, unlock with Enter (this image has no password)
 mon "sendkey meta_l-l"; sleep 4; locked=no; from=$SECONDS
 for ((i=0;i<30;i++)); do mon "screendump $T/lock.ppm"
   # the landscape has no black part, unlike a screen that is locked but not drawn yet
@@ -44,7 +44,9 @@ for t in o k ret; do mon "sendkey $t"; done; sleep 3; used=$(od -An -tu1 -j $((1
 # FAT marks a drive that is in use; the mark goes away when it is ejected
 for ((i=0;i<20;i++)); do [ "$(od -An -tu1 -j $((1048576+37)) -N1 "$T/stick.img" | tr -d ' ')" = 0 ] && { ejected=yes; break; }; sleep 2; done
 echo "ejected after $((i*2)) s"; sleep 3; mon "screendump $T/files3.ppm"; mon "sendkey alt-f4"; sleep 2
-# menu: 1 (Wi-Fi, no card in this machine), Enter, then 0 (shut down)
+# start Measurement from the menu of the desktop, which a right click opens
+click 100 100 right; sleep 3; for t in m e a s u; do mon "sendkey $t"; done; mon "screendump $T/apps.ppm"; mon "sendkey ret"; sleep 8
+# its menu: 1 (Wi-Fi, no card in this machine), Enter, then 0 (shut down)
 for t in 1 ret; do mon "sendkey $t"; done; sleep 6; mon "screendump $T/screen2.ppm"; for t in ret 0 ret; do mon "sendkey $t"; done; off=no
  for ((i=0;i<20;i++)); do kill -0 $Q 2>/dev/null || { off=yes; break; }; sleep 2; done; kill $Q 2>/dev/null; wait $Q 2>/dev/null
 check "report written" "$([ -s "$T/report.txt" ] && echo yes)" yes

@@ -49,6 +49,7 @@ b=open(sys.argv[1],"r+b"); b.seek(0); s=bytearray(b.read(512)); s[0:3]=b"\xeb\x5
 G
     losetup -d "$L"
   fi
+  sleep 1.1 # mkntfs makes the number of a file system from the clock; two in one second would be the same
   L=$(part "$T/disk.img" $w); mkntfs -Q -q -F -L Windows "$L" 2> /dev/null; ntfs-3g "$L" "$M"; mkdir -p "$M/Users/Test" "$M/Windows"
   for n in $(seq 12); do head -c 60000000 /dev/urandom > "$M/Users/Test/photo $n.jpg"; done; echo "önemli" > "$M/Users/Test/ödev.txt"; seq 300 | while read -r n; do echo "$n" > "$M/Windows/$n.dll"; done
   sums > "$T/before"; umount "$M"; sync; losetup -d "$L"; dd if="$T/disk.img" of="$T/mbr" bs=440 count=1 status=none

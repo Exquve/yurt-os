@@ -30,7 +30,8 @@ L
   cp "$B/packages.txt" "$ROOT/.ready"
 fi
 
-# our files and settings
+# our files and settings; nothing that an earlier test run left here
+rm -rf "$ROOT"/tmp/* "$ROOT"/home/yurt/{.cache,.config,.sudo_as_admin_successful}
 grep -q '^yurt:' "$ROOT/etc/passwd" || { chroot "$ROOT" useradd -m -u 1000 -s /bin/bash -G video,input,render,audio,sudo yurt; chroot "$ROOT" passwd -q -d yurt; }
 tar -C "$B/overlay" --owner=0 --group=0 --mode=u+w,go-w -c . | tar -C "$ROOT" --no-overwrite-dir -x
 # our shell, with its language packs

@@ -2,7 +2,7 @@
 
 A light desktop operating system for old and new PCs, based on Debian 13. Nothing you are not using should be running, so memory and CPU stay free for the app or game you open.
 
-> **Status: early development.** The desktop and its own apps (Files, Settings, Tasks) work; the installer does not exist yet. What you can try today is the measurement image described below.
+> **Status: first test version.** It starts from a USB drive and can be installed, but the installer has only run on virtual computers so far. See [what is untested](docs/untested.md).
 
 ## Goals
 
@@ -100,21 +100,19 @@ Settings are in `~/.config/yurt/shell.conf`, one `key = value` per line:
 | `pins` | apps always shown, such as `google-chrome,foot` |
 | `indicators` | what the right side shows: `volume,wifi,battery` |
 
-## Measurement image
+## Try it
 
-A bootable USB image that measures how much memory the base system really uses on your PC. It does not mount or write to the computer's internal disks.
+It starts from a USB drive and leaves the computer's own disks alone until you choose **Install Yurt OS**.
 
 **You need** a USB drive of 4 GB or more. Everything on it will be erased.
 
-1. Build the image (see below).
+1. Download `yurt-os.img.xz` from the [newest release](https://github.com/Exquve/yurt-os/releases/latest), or build it (see below).
 2. Write it to the USB drive with [balenaEtcher](https://etcher.balena.io). Check the size of the drive you select.
 3. Boot the PC from the USB drive, usually with F12, F11, F9 or Esc at startup.
-4. When the desktop appears, leave the computer alone for one minute. The result opens by itself.
-5. Use the menu to test Wi-Fi, sound, and video in Chrome. Chrome is downloaded from Google only if you ask for it.
 
-Reports are saved to the `YURT-REPORT` partition of the USB drive as `report-1.txt`, `report-2.txt` and so on. Chrome's messages are saved next to them as `chrome.txt`; the file can contain addresses of pages you opened, so read them before sharing. If Windows offers to format the other partitions, cancel.
+If the screen stays black, choose the second entry in the boot menu. Changes on the USB drive stay on it. If Windows offers to format its partitions, cancel.
 
-If the screen stays black, choose the second entry in the boot menu.
+**Measuring.** One minute after the start the idle memory is noted once in `report-1.txt`, `report-2.txt` and so on, on the `YURT-REPORT` partition of the USB drive; nothing is sent anywhere. **Measurement** in the menu measures again and tests Wi-Fi, sound and video. Chrome's messages are saved next to the reports as `chrome.txt`; the file can contain addresses of pages you opened, so read it before sharing.
 
 ### Building
 
@@ -123,7 +121,7 @@ On Debian 13 or Ubuntu 24.04, as root. The shell needs a current Rust compiler f
 ```bash
 apt install debootstrap gdisk dosfstools mtools python3 libxkbcommon-dev pkg-config
 cd measure
-./build.sh ../out/yurt-measure.img
+./build.sh ../out/yurt-os.img
 ```
 
 `DEV=1 ./build.sh ...` adds a menu entry that lets the owner connect a test PC to their own Claude Code account through Remote Control. It gives the approved session full control of the test system, so normal images do not include it.
@@ -134,21 +132,21 @@ cd measure
 shell/tests.sh                                        # the desktop shell in a hidden labwc
 measure/tests/measure.sh                              # measurement program, fake /proc
 measure/tests/menu.sh                                 # desktop start and menu
-sudo measure/tests/boot.sh out/yurt-measure.img bios  # boots in QEMU; also: uefi
-sudo measure/tests/sleep.sh out/yurt-measure.img      # minimised apps sleep, busy ones do not
+sudo measure/tests/boot.sh out/yurt-os.img bios       # boots in QEMU; also: uefi
+sudo measure/tests/sleep.sh out/yurt-os.img           # minimised apps sleep, busy ones do not
 sudo measure/tests/modules.sh BUILD/root              # adds and removes every module in a copy of the system
-sudo measure/tests/install.sh out/yurt-measure.img    # installs to an empty disk, starts it with BIOS and UEFI, goes back after a broken update
-sudo measure/tests/beside.sh out/yurt-measure.img     # installs beside a pretend Windows and starts both, with BIOS and UEFI
+sudo measure/tests/install.sh out/yurt-os.img         # installs to an empty disk, starts it with BIOS and UEFI, goes back after a broken update
+sudo measure/tests/beside.sh out/yurt-os.img          # installs beside a pretend Windows and starts both, with BIOS and UEFI
 sudo measure/tests/packages.sh BUILD/root PROGRAM     # our own packages: updates, and nothing else from our source
-sudo measure/tests/game.sh out/yurt-measure.img       # modules without a password, Game mode
-sudo measure/tests/wifi.sh out/yurt-measure.img       # joins a virtual access point
+sudo measure/tests/game.sh out/yurt-os.img            # modules without a password, Game mode
+sudo measure/tests/wifi.sh out/yurt-os.img            # joins a virtual access point
 ```
 
 The tests that boot the image need `qemu-system-x86` and `ovmf`.
 
 ### Security
 
-The measurement image logs in by itself and allows `sudo` without a password. Use it for measuring, not as a daily system.
+The USB system logs in by itself and allows `sudo` without a password. Use it for trying and installing, not as a daily system. An installed system asks for your password.
 
 ## License
 
