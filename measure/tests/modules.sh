@@ -1,6 +1,6 @@
 #!/bin/bash
 # Adds and removes every module in a throwaway copy of the built system (needs internet).
-# Usage (root): modules.sh BUILD/root [module]; ON_DISK=folder keeps the copy there, nvidia needs 6 GB.
+# Usage (root): modules.sh BUILD/root [module or app]; ON_DISK=folder keeps the copy there, nvidia needs 6 GB.
 set -u; ROOT=${1:?Usage: modules.sh BUILD/root}; W=$(mktemp -d -p "${ON_DISK:-/tmp}"); M=$W/m; H=0; B=$(cd "$(dirname "$0")/.." && pwd)
 check(){ if [ "$2" = "$3" ]; then echo "ok: $1"; else echo "FAIL: $1 (expected $3, got $2)"; H=1; fi; }
 trap 'umount "$M"/{proc,dev} "$M" 2>/dev/null; if mountpoint -q "$W"; then umount "$W"; rmdir "$W"; else rm -rf --one-file-system "$W"; fi' EXIT
@@ -17,12 +17,15 @@ if [ -n "${2:-}" ]; then names=$2; else names=$(grep -v nvidia <<< "$names"); fi
 check "an unknown name is refused" "$(run 'add-nothing' | tail -1)" 2
 check "a path is refused" "$(run 'add-../../etc/x' | tail -1)" 2
 for n in $names; do
+  c=$(ls "$M"/usr/share/yurt/{modules,apps}/"$n.conf" 2>/dev/null)
   size=$(du -sm "$M/usr" | cut -f1); check "$n is added" "$(run "add-$n" | tail -1) $(state)" "0 $n done"
-  for p in $(sed -n 's/^packages *= *//p' "$M/usr/share/yurt/modules/$n.conf"); do check "$n: $p is there" "$(chroot "$M" dpkg-query -W -f '${db:Status-Status}' "$p")" installed; done
+  for p in $(sed -n 's/^packages *= *//p' "$c"); do check "$n: $p is there" "$(chroot "$M" dpkg-query -W -f '${db:Status-Status}' "$p")" installed; done
   echo "   $n: $(($(du -sm "$M/usr" | cut -f1) - size)) MB, new: $(comm -13 <(echo "$first") <(list) | cut -d' ' -f2 | tr '\n' ' ')"
   check "$n is removed" "$(run "remove-$n" | tail -1) $(state)" "0 $n done"
+  up=$(sed -n 's/^inside *= *//p' "$c"); [ -z "$up" ] || run "remove-$up" > /dev/null # the one around it came along and stays
   check "$n leaves nothing" "$(diff <(echo "$first") <(list))" ""
 done
+[ -z "${2:-}" ] || exit $H
 # a package that another program needs by now must stay with it
 run add-screenshots > /dev/null; mkdir -p "$W/d/DEBIAN"; printf 'Package: needs-grim\nVersion: 1\nArchitecture: all\nMaintainer: test <test@example.invalid>\nDepends: grim\nDescription: test\n' > "$W/d/DEBIAN/control"
 dpkg-deb -b "$W/d" "$M/tmp/x.deb" > /dev/null; chroot "$M" dpkg -i /tmp/x.deb > /dev/null

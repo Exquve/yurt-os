@@ -14,7 +14,7 @@ trial(){ grub-editenv $ENV list | sed -n 's/^trial=//p'; }
 fail(){ note failed "$1"; echo "yurt-update: $1" >&2; exit 1; }
 waiting(){ apt-get -s upgrade --with-new-pkgs 2>/dev/null | awk '/^Inst /{print $2, $0}' | sed -E 's/^([^ ]+) .*\(([^ ]+) .*/\1 \2/' | sort; }
 check(){
-  progress 1; apt-get update -o APT::Update::Error-Mode=any > /run/yurt/update.log 2>&1 || fail internet
+  progress 1; /usr/lib/yurt/yurt-lists > /run/yurt/update.log 2>&1 || fail internet
   rm -f $V/failed; date +%s > $V/checked; waiting > $V/waiting
 }
 run(){

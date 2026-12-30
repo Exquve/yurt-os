@@ -76,7 +76,7 @@ These figures come from a virtual machine, without a graphics driver. The first 
 ## 9. Game mode (module, not installed by default)
 Starts when a game goes full screen, or by hand. A game is a program whose menu entry says so, or one from Steam. The bar is hidden, other apps sleep (with one screen only, so a chat on a second screen goes on), notifications wait, power switches to "Performance", updates wait. Everything returns when the game closes.
 
-**Controller (module inside Game mode, not installed by default):** the first target is the PS5 DualSense. The pill shows the connection and the battery level. Planned for after the first release.
+**Controllers (module inside Game mode, not installed by default):** PS4, PS5 and Xbox. Linux' own drivers run them; the module adds a page with the battery and a button test, and the rights Steam needs. Showing them in the pill is planned.
 
 **NVIDIA:** the driver in Debian's own repository does not support the RTX 50 series, so a module offered only on a PC with such a card uses NVIDIA's official Debian repository. Nothing but the driver may come from there, and the signing key ships with Yurt OS. The driver is built on the PC (about three minutes in our test); Secure Boot must be off for now, because the kernel refuses a module it cannot verify. Not yet tested on a real card. Without an NVIDIA card, nothing is downloaded.
 
@@ -106,7 +106,7 @@ Starts when a game goes full screen, or by hand. A game is a program whose menu 
 3. Menu, control panel, calendar, lock screen (written; joining a Wi-Fi network still to be tested on a real card)
 4. Tasks, Settings, Files (done; tested on the 2011 laptop)
 5. Suspending apps (done), modules and Game mode (written; full speed to be tested on a real PC), NVIDIA (written; needs a real card)
-6. Installer, updates, rollback (written, tested on virtual PCs; updates for our own programs are missing)
+6. Installer, updates, rollback (written, tested on virtual PCs; also beside Windows)
 7. App installer (a first list; opening downloaded packages is missing)
 8. Testing and first release
 9. Later: controller module, TV mode, modules by others

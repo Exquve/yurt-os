@@ -35,21 +35,24 @@ It also contains the three apps every desktop needs:
 
 An app whose windows are all minimised sleeps after a minute: it uses no CPU, and its memory is compressed when RAM is short. An app that plays sound, uses the network or the disk, works, or holds copied text stays awake. So do terminals. A sleeping app cannot show notifications; choose the apps that must stay awake in Settings > Apps.
 
+What nobody has tried on real hardware yet is listed in [docs/untested.md](docs/untested.md).
+
 ### Installing
 
-**Install Yurt OS** in the menu puts the system on a disk of the computer. It uses the whole disk and erases what is on it, so it names the disk, says whether Windows is on it, and asks once more. It starts old BIOS and new UEFI computers, also with Secure Boot.
+**Install Yurt OS** in the menu puts the system on a disk of the computer. Either Windows stays and gives up a part of its disk, and a menu at the start asks which one to open, or the whole disk is erased. It names the disk, says what is on it, and asks once more. It starts old BIOS and new UEFI computers, also with Secure Boot.
 
 **Try it on a computer without important files for now.** It is tested on virtual computers only.
 
 - The system and your files have separate places on one Btrfs partition, with light compression.
 - The computer starts with the lock screen, and locks before it sleeps.
-- Not there yet: installing next to Windows, disk encryption.
+- Beside Windows: Windows has to be fully shut down (Shift + Shut down) and its disk not locked with BitLocker. The installer checks this before it changes anything.
+- Not there yet: disk encryption.
 
 ### Updates
 
 An installed system updates itself once a day, not on battery and not during games. Settings > Updates shows what waits and can switch this off. Before an update the system is kept. If the new one does not reach the desktop, the computer goes back to the old one by itself and does not try the same update again. Your files are not touched. Holding Shift or pressing Esc at the start shows a menu with the previous system.
 
-These updates come from Debian (and Google, if Chrome is there). Our own programs are not in them yet.
+Debian's packages come signed from Debian, Chrome's from Google. Our own programs are the packages of the [newest release](https://github.com/Exquve/yurt-os/releases) here; they are protected by HTTPS and the GitHub account, not signed yet. Nothing but `yurt-desktop` and `yurt-live` is accepted from there. If GitHub does not answer, Debian's security updates still arrive.
 
 ### Get apps
 
@@ -61,6 +64,8 @@ Settings > Modules adds and removes optional parts. A module that is not added i
 
 | Module | What it does | Disk |
 |---|---|---|
+| Bluetooth | headphones, controllers, mice and keyboards; adds a page to Settings | 7 MB |
+| Controllers | inside Game mode: battery and a button test for PS4, PS5 and Xbox controllers, and full support in Steam. A controller on a cable also works without it | 1 MB |
 | Game mode | while a game fills the only screen, other apps sleep, notifications wait and the processor runs at full speed | 36 MB |
 | NVIDIA graphics | NVIDIA's own driver from their Debian source, for GTX 16, RTX and newer cards; only offered with such a card, needs Secure Boot off | 1500 MB |
 | Screenshots | Print: the whole screen; Shift+Print: a part of it | 1 MB |
@@ -133,6 +138,8 @@ sudo measure/tests/boot.sh out/yurt-measure.img bios  # boots in QEMU; also: uef
 sudo measure/tests/sleep.sh out/yurt-measure.img      # minimised apps sleep, busy ones do not
 sudo measure/tests/modules.sh BUILD/root              # adds and removes every module in a copy of the system
 sudo measure/tests/install.sh out/yurt-measure.img    # installs to an empty disk, starts it with BIOS and UEFI, goes back after a broken update
+sudo measure/tests/beside.sh out/yurt-measure.img     # installs beside a pretend Windows and starts both, with BIOS and UEFI
+sudo measure/tests/packages.sh BUILD/root PROGRAM     # our own packages: updates, and nothing else from our source
 sudo measure/tests/game.sh out/yurt-measure.img       # modules without a password, Game mode
 sudo measure/tests/wifi.sh out/yurt-measure.img       # joins a virtual access point
 ```

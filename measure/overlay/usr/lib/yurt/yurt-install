@@ -3,8 +3,11 @@
 #   disk = /dev/sda        the whole disk; everything on it is erased
 #   identity = ...         what `yurt-install disks` printed for that disk, so a changed drive letter is noticed
 #   erase = yes            nothing happens without it
+#   beside = /dev/sda2     instead: keep the disk, make this Windows partition smaller and use the room
+#   room = 60              GB for Yurt OS, with `beside`
 #   user, name, password, host, language, zone, keyboard
-# yurt-install disks      lists the disks that can be used: DEVICE<tab>IDENTITY<tab>BYTES<tab>MODEL<tab>WHAT IS ON IT
+# yurt-install disks      lists the disks that can be used: DEVICE<tab>IDENTITY<tab>BYTES<tab>MODEL<tab>WHAT IS ON IT<tab>BESIDE
+#                         BESIDE is "PARTITION GB" (the most room Windows can give) or "- REASON"
 # Progress for the installer's window is in /run/yurt/install: "PERCENT", "done" or "failed REASON".
 set -uo pipefail; export LC_ALL=C.UTF-8; umask 022
 { # read to the end before anything runs: a mistake in this file must not show up with the disk half written
@@ -20,13 +23,36 @@ content(){
   local w; w=$(lsblk -rno FSTYPE,LABEL "$1" | sed 's/\\x20/ /g')
   if grep -qi '^ntfs' <<< "$w"; then echo windows; elif grep -qE '^(ext|btrfs|xfs|crypto|LVM)' <<< "$w"; then echo linux; elif [ -n "$(tr -d ' \n' <<< "$w")" ] || [ "$(lsblk -rno TYPE "$1" | grep -c part)" -gt 0 ]; then echo files; else echo empty; fi
 }
+table(){ lsblk -dno PTTYPE "$1"; }
+start(){ cat "/sys/class/block/$(basename "$1")/start"; }        # both in sectors of 512 bytes
+sectors(){ cat "/sys/class/block/$(basename "$1")/size"; }
+# Can Yurt OS go beside Windows here? Only reads.
+beside(){
+  local d=$1 w type t n free
+  w=$(lsblk -bnrpo NAME,TYPE,SIZE,FSTYPE "$d" | awk '$2=="part" && ($4=="ntfs" || $4=="BitLocker"){print $3, $1, $4}' | sort -n | tail -1)
+  [ -n "$w" ] || { echo "- none"; return; }
+  type=${w##* }; w=$(cut -d' ' -f2 <<< "$w"); t=$(table "$d")
+  [ "$type" = ntfs ] || { echo "- bitlocker"; return; }
+  command -v ntfsresize > /dev/null || { echo "- none"; return; }
+  # the USB drive has to be started in the way Windows starts, or the start menu could not start Windows
+  if [ -d /sys/firmware/efi ]; then [ "$t" = gpt ] || { echo "- firmware"; return; }; else [ "$t" = dos ] || { echo "- firmware"; return; }
+    # an old partition table has room for four entries, and an extended one is only made when there is none
+    n=$(sfdisk -d "$d" 2>/dev/null | grep '^/dev/'); [ "$(grep -c . <<< "$n")" -le 3 ] && ! grep -qiE 'type= ?(5|f|85)\b' <<< "$n" || { echo "- slots"; return; }
+    [ "$(sfdisk -d "$d" | sed -nE 's/.*start= *([0-9]+).*/\1/p' | sort -n | head -1)" -ge 2048 ] || { echo "- slots"; return; }
+  fi
+  ntfs-3g.probe --readwrite "$w" 2>/dev/null; case $? in 0) ;; 14|15) echo "- asleep"; return;; *) echo "- damaged"; return;; esac
+  n=$(ntfsresize -i -f --no-progress-bar "$w" 2>/dev/null | sed -nE 's/^You might resize at ([0-9]+) bytes.*/\1/p'); [ -n "$n" ] || { echo "- damaged"; return; }
+  # Windows keeps a tenth of its files' size and at least 10 GB free
+  free=$(( ($(sectors "$w") * 512 - n - n / 10 - 10000000000) / 1000000000 )); [ $free -ge 20 ] || { echo "- space"; return; }
+  echo "$w $free"
+}
 disks(){
   local busy d; busy=$(used)
   for d in $(lsblk -dnpro NAME,TYPE,RO | awk '$2=="disk" && $3==0{print $1}'); do
     case $d in /dev/zram*|/dev/fd*|/dev/ram*|/dev/loop*) continue;; esac
     grep -qx "$d" <<< "$busy" && continue
     [ "$(blockdev --getsize64 "$d" 2>/dev/null || echo 0)" -ge $MIN ] || continue
-    printf '%s\t%s\t%s\t%s\t%s\n' "$d" "$(identity "$d")" "$(blockdev --getsize64 "$d")" "$(lsblk -dno MODEL "$d" | sed 's/ *$//')" "$(content "$d")"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$d" "$(identity "$d")" "$(blockdev --getsize64 "$d")" "$(lsblk -dno MODEL "$d" | sed 's/ *$//')" "$(content "$d")" "$(beside "$d")"
   done
 }
 [ "${1:-}" != disks ] || { disks; exit; }
@@ -38,7 +64,7 @@ exec 9> /run/yurt-install.lock; flock -n 9 || { echo "already running" >&2; exit
 trap 'fail stopped' EXIT
 # ---- everything is checked before anything is written ----
 D=$(get disk)
-[ "$(get erase)" = yes ] || fail confirm
+N=$(get beside); [ "$(get erase)" = yes ] || [ -n "$N" ] || fail confirm
 line=$(disks | awk -F'\t' -v d="$D" '$1==d'); [ -n "$D" ] && [ -n "$line" ] || fail disk "$D cannot be used"
 [ "$(cut -f2 <<< "$line")" = "$(get identity)" ] || fail changed "$D is not the disk that was chosen"
 [[ $(get user) =~ ^[a-z][a-z0-9-]{0,30}$ ]] || fail user; ! getent passwd "$(get user)" > /dev/null || [ "$(get user)" = yurt ] || fail user
@@ -49,10 +75,44 @@ line=$(disks | awk -F'\t' -v d="$D" '$1==d'); [ -n "$D" ] && [ -n "$line" ] || f
 [[ $(get name) != *[:,]* ]] || fail name
 for c in sfdisk mkfs.btrfs mkfs.vfat btrfs grub-install tar; do command -v $c > /dev/null || fail program "$c is missing"; done
 need=$(df --output=used -B1 / | tail -1); [ "$(cut -f3 <<< "$line")" -gt $((need * 2 + 6000000000)) ] || fail small
+if [ -n "$N" ]; then
+  G=$(get room); [[ $G =~ ^[0-9]{2,5}$ ]] && [ "$G" -ge 20 ] || fail room
+  read -r p most <<< "$(cut -f6 <<< "$line")"; [ "$p" = "$N" ] || fail changed "$N is not the Windows partition"; [ "$G" -le "$most" ] || fail room
+fi
 say 1
 
-# ---- from here on the disk is erased ----
 part(){ case $D in *[0-9]) echo "${D}p$1";; *) echo "$D$1";; esac; }
+at(){ local p; for p in $(lsblk -nrpo NAME "$D" | tail -n +2); do [ "$(start "$p")" = "$1" ] && echo "$p"; done; }
+if [ -n "$N" ]; then
+# ---- beside Windows: first its file system gets smaller, then its partition, then ours are added behind it ----
+  mkdir -p /run/yurt/before; sfdisk -d "$D" > /run/yurt/before/partitions && head -c 1048576 "$D" > /run/yurt/before/start || fail write
+  s=$(start "$N"); old=$(sectors "$N"); new=$(( (s + old - G * 1000000000 / 512) / 2048 * 2048 - s )); bytes=$((new * 512))
+  ntfsresize -n -ff --no-progress-bar -s $bytes "$N" > /run/yurt/install.log 2>&1 || fail resize
+  say 2; echo y | ntfsresize -ff --no-progress-bar -s $bytes "$N" >> /run/yurt/install.log 2>&1 || fail resize; sync
+  n=$(cat "/sys/class/block/$(basename "$N")/partition"); echo "$s,$new" | sfdisk -q --no-reread --force -N "$n" "$D" || fail write
+  a=$((s + new)); end=$((s + old)); M=2048
+  if [ "$(table "$D")" = gpt ]; then
+    set -- $a $((a + 512 * M)) $((a + 4608 * M))
+    sfdisk -q --no-reread --force --append "$D" <<L || fail write
+start=$1, size=$((512 * M)), type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, name=yurt-efi
+start=$2, size=$((4096 * M)), type=0657FD6D-A4AB-43C4-84E5-0933C84B4F4F, name=yurt-swap
+start=$3, size=$(((end - $3) / M * M)), type=4F68BCE3-E8CD-4DB1-96E7-FBCAF984B709, name=yurt-root
+L
+  else # inside an extended partition every one needs a little room before it
+    set -- $((a + M)) $((a + 514 * M)) $((a + 4611 * M))
+    sfdisk -q --no-reread --force --append "$D" <<L || fail write
+start=$a, size=$((end - a)), type=f
+start=$1, size=$((512 * M)), type=c
+start=$2, size=$((4096 * M)), type=82
+start=$3, size=$(((end - $3) / M * M)), type=83
+L
+  fi
+  partx -u "$D" 2>/dev/null; udevadm settle
+  for _ in $(seq 20); do P2=$(at $1) P3=$(at $2) P4=$(at $3); [ -b "$P2" ] && [ -b "$P3" ] && [ -b "$P4" ] && break; partx -u "$D" 2>/dev/null; sleep .5; done
+  [ -b "$P2" ] && [ -b "$P3" ] && [ -b "$P4" ] || fail write
+  for p in "$P2" "$P3" "$P4"; do wipefs -qa "$p" || fail write; done
+else
+# ---- from here on the disk is erased ----
 for p in $(lsblk -nrpo NAME "$D" | tail -n +2); do wipefs -qa "$p"; done
 wipefs -qa "$D" || fail write
 sfdisk -q --wipe always "$D" <<'L' || fail write
@@ -63,13 +123,15 @@ size=4GiB, type=0657FD6D-A4AB-43C4-84E5-0933C84B4F4F, name=yurt-swap
 type=4F68BCE3-E8CD-4DB1-96E7-FBCAF984B709, name=yurt-root
 L
 udevadm settle; for i in 1 2 3 4; do for _ in $(seq 20); do [ -b "$(part $i)" ] && break; sleep .5; done; [ -b "$(part $i)" ] || fail write; done
-mkfs.vfat -F32 -n YURTEFI "$(part 2)" > /dev/null && mkswap -q "$(part 3)" && mkfs.btrfs -q -f -L YURT "$(part 4)" || fail write
+P2=$(part 2) P3=$(part 3) P4=$(part 4)
+fi
+mkfs.vfat -F32 -n YURTEFI "$P2" > /dev/null && mkswap -q "$P3" && mkfs.btrfs -q -f -L YURT "$P4" || fail write
 say 4
 # @ is the system, @home the people's files: going back to the previous system never touches files
-mkdir -p "$T"; mount "$(part 4)" "$T" && btrfs -q subvolume create "$T/@" && btrfs -q subvolume create "$T/@home" && umount "$T" || fail write
+mkdir -p "$T"; mount "$P4" "$T" && btrfs -q subvolume create "$T/@" && btrfs -q subvolume create "$T/@home" && umount "$T" || fail write
 O=noatime,compress=zstd:1
-mount -o "$O,subvol=@" "$(part 4)" "$T" && mkdir -p "$T/home" "$T/boot/efi" "$T"/{proc,sys,dev,run,tmp,mnt,media,yurt} || fail write
-mount -o "$O,subvol=@home" "$(part 4)" "$T/home" && mount "$(part 2)" "$T/boot/efi" || fail write
+mount -o "$O,subvol=@" "$P4" "$T" && mkdir -p "$T/home" "$T/boot/efi" "$T"/{proc,sys,dev,run,tmp,mnt,media,yurt} || fail write
+mount -o "$O,subvol=@home" "$P4" "$T/home" && mount "$P2" "$T/boot/efi" || fail write
 chmod 1777 "$T/tmp"
 
 # the system itself, without what belongs to the USB drive
@@ -84,8 +146,8 @@ r=("${PIPESTATUS[@]}"); kill $W 2>/dev/null; wait $W 2>/dev/null
 mkdir -p "$T/var/log" "$T/var/cache/apt/archives/partial" "$T/var/lib/apt/lists/partial" "$T/var/tmp"; chmod 1777 "$T/var/tmp"; : > "$T/etc/machine-id"
 say 82
 
-uuid(){ blkid -s UUID -o value "$(part "$1")"; }
-R=$(uuid 4); E=$(uuid 2); W=$(uuid 3); [ -n "$R" ] && [ -n "$E" ] && [ -n "$W" ] || fail write
+uuid(){ blkid -s UUID -o value "$1"; }
+R=$(uuid "$P4"); E=$(uuid "$P2"); W=$(uuid "$P3"); [ -n "$R" ] && [ -n "$E" ] && [ -n "$W" ] || fail write
 cat > "$T/etc/fstab" <<L
 UUID=$R / btrfs $O,subvol=@ 0 0
 UUID=$R /home btrfs $O,subvol=@home 0 0
@@ -100,7 +162,8 @@ target(){ chroot "$T" "$@"; }
 U=$(get user); target userdel -rf yurt 2>/dev/null; rm -f "$T/etc/sudoers.d/yurt"; ! getent -s files passwd yurt < /dev/null > /dev/null || true
 target useradd -m -U -u 1000 -s /bin/bash -c "$(get name)" -G video,input,render,audio,sudo "$U" && printf '%s:%s\n' "$U" "$(get password)" | target chpasswd || fail user
 target passwd -q -l root
-rm -f "$T/usr/local/bin/"{yurt-measure,yurt-menu,yurt-grow,yurt-browser,yurt-remote} "$T/etc/systemd/system/yurt-grow.service" "$T/etc/systemd/system/multi-user.target.wants/yurt-grow.service" "$T/var/lib/yurt-grown" "$T/etc/systemd/logind.conf.d/yurt.conf" "$T/usr/lib/yurt/yurt-install" "$T/usr/share/applications/yurt-install.desktop"
+target systemctl -q disable yurt-grow.service; target dpkg --purge yurt-live > /run/yurt/install.log 2>&1 || fail copy
+rm -f "$T/usr/local/bin/"{yurt-browser,yurt-remote} "$T/var/lib/yurt-grown" "$T/etc/systemd/logind.conf.d/yurt.conf"
 rmdir "$T/yurt" 2>/dev/null
 tar -C /usr/share/yurt/home -cf - . | tar -C "$T/home/$U" --no-same-owner -xf - && mkdir -p "$T/home/$U/.config/yurt" || fail copy
 echo "language = $(get language)" > "$T/home/$U/.config/yurt/shell.conf"
@@ -116,11 +179,24 @@ say 86
 
 # start-up: the same files start an old BIOS and a new UEFI computer
 target update-initramfs -u > /run/yurt/install.log 2>&1 || fail boot
+# the start menu also offers the Windows that stayed: by its own start partition on UEFI, by the active one on BIOS
+if [ -n "$N" ]; then
+  if [ "$(table "$D")" = gpt ]; then
+    for p in $(lsblk -nrpo NAME,FSTYPE "$D" | awk '$2=="vfat"{print $1}'); do
+      [ "$p" != "$P2" ] || continue; mkdir -p /run/yurt/esp; mount -o ro "$p" /run/yurt/esp || continue
+      [ ! -e /run/yurt/esp/EFI/Microsoft/Boot/bootmgfw.efi ] || w="efi $(uuid "$p")"; umount /run/yurt/esp
+    done
+  else p=$(sfdisk -d "$D" | sed -nE 's/^([^ ]+) *:.*bootable.*/\1/p' | head -1); w="bios $(uuid "${p:-$N}")"; fi
+  mkdir -p "$T/etc/yurt"; echo "${w:-}" > "$T/etc/yurt/windows"; cp -r /run/yurt/before "$T/etc/yurt/"
+fi
 /usr/lib/yurt/yurt-boot "$T" "$R" || fail boot
-target grub-install --target=i386-pc --boot-directory=/boot/efi --modules="part_gpt fat" "$D" >> /run/yurt/install.log 2>&1 || fail boot
-printf '\x80' | dd of="$D" bs=1 seek=446 conv=notrunc status=none || fail boot # some old BIOSes look for this flag
+if [ -z "$N" ] || [ "$(table "$D")" = dos ]; then
+  target grub-install --target=i386-pc --boot-directory=/boot/efi --modules="part_gpt part_msdos fat" "$D" >> /run/yurt/install.log 2>&1 || fail boot
+  # some old BIOSes look for this flag; beside Windows it is already on Windows' own partition
+  [ -n "$N" ] || printf '\x80' | dd of="$D" bs=1 seek=446 conv=notrunc status=none || fail boot
+fi
 if [ -d /sys/firmware/efi/efivars ]; then
-  target efibootmgr -q -c -d "$D" -p 2 -L "Yurt OS" -l '\EFI\yurt\shimx64.efi' >> /run/yurt/install.log 2>&1 || true # the fallback path starts it too
+  target efibootmgr -q -c -d "$D" -p "$(cat "/sys/class/block/$(basename "$P2")/partition")" -L "Yurt OS" -l '\EFI\yurt\shimx64.efi' >> /run/yurt/install.log 2>&1 || [ -z "$N" ] || fail boot # a whole disk also starts by the usual path
 fi
 say 96; sync; clean; [ ! -d "$T" ] || fail write; trap - EXIT; say "done"; exit 0
 }

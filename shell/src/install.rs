@@ -12,6 +12,10 @@ struct Disk {
     bytes: u64,
     model: String,
     holds: String,
+    /// The Windows partition that can give room, and at most how many GB
+    beside: Option<(String, u32)>,
+    /// Why Windows cannot stay
+    no: String,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -34,6 +38,8 @@ pub enum Act {
     Show,
     Disk(usize),
     Erase,
+    Keep(bool),
+    Room(u32),
     Again,
     Back,
     Next,
@@ -58,6 +64,8 @@ pub struct Install {
     disks: Option<Vec<Disk>>,
     disk: Option<usize>,
     erase: bool,
+    /// GB for Yurt OS when Windows stays
+    keep: Option<u32>,
     show: bool,
     why: String,
     news: (Sender<News>, Receiver<News>),
@@ -66,8 +74,20 @@ pub struct Install {
 fn disks(text: &str) -> Vec<Disk> {
     text.lines().filter_map(|l| {
         let mut p = l.split('\t').map(str::to_string);
-        Some(Disk { dev: p.next()?, identity: p.next()?, bytes: p.next()?.parse().ok()?, model: p.next()?, holds: p.next()? })
+        let (dev, identity, bytes, model, holds) = (p.next()?, p.next()?, p.next()?.parse().ok()?, p.next()?, p.next()?);
+        let last = p.next().unwrap_or_default();
+        let (part, rest) = last.split_once(' ').unwrap_or(("-", "none"));
+        let beside = (part != "-").then(|| Some((part.to_string(), rest.parse().ok()?))).flatten();
+        Some(Disk { dev, identity, bytes, model, holds, beside, no: rest.into() })
     }).collect()
+}
+
+/// How much room to offer beside Windows: a little, half, or all it can give.
+fn rooms(most: u32) -> Vec<u32> {
+    let mut all = vec![40.min(most), (most / 2).max(20), most];
+    all.sort();
+    all.dedup();
+    all
 }
 
 /// A login name from a person's name: small letters without accents.
@@ -104,7 +124,7 @@ impl Install {
         let language = config::Config::load().language;
         let mut s = Install {
             step: Step::Place, languages: crate::settings::languages(), language, keyboard: config::keyboard(), zones: crate::settings::zones(), zone: String::new(), texts: Default::default(), at: 0,
-            disks: None, disk: None, erase: false, show: false, why: String::new(), news: channel(),
+            disks: None, disk: None, erase: false, keep: None, show: false, why: String::new(), news: channel(),
         };
         if s.language == "tr" {
             s.zone = "Europe/Istanbul".into();
@@ -115,7 +135,7 @@ impl Install {
     }
 
     fn look(&mut self, wake: &Wake) {
-        (self.disks, self.disk, self.erase) = (None, None, false);
+        (self.disks, self.disk, self.erase, self.keep) = (None, None, false, None);
         let (tx, Some(wake)) = (self.news.0.clone(), wake.copy()) else { return };
         std::thread::spawn(move || {
             let o = Command::new("sudo").args(["-n", HELPER, "disks"]).stdin(Stdio::null()).stderr(Stdio::null()).output();
@@ -149,8 +169,13 @@ impl Install {
         let name = self.texts[1].trim();
         // the same as now, or the password could not be typed again
         let keyboard = config::keyboard();
+        let how = match (self.keep, &d.beside) {
+            (Some(room), Some((part, _))) => format!("beside = {part}\nroom = {room}"),
+            (Some(_), None) => return,
+            _ => "erase = yes".into(),
+        };
         let answers = format!(
-            "disk = {}\nidentity = {}\nerase = yes\nuser = {}\nname = {name}\npassword = {}\nhost = {}\nlanguage = {}\nzone = {}\nkeyboard = {keyboard}\n",
+            "disk = {}\nidentity = {}\n{how}\nuser = {}\nname = {name}\npassword = {}\nhost = {}\nlanguage = {}\nzone = {}\nkeyboard = {keyboard}\n",
             d.dev, d.identity, free_login(name), self.texts[2], self.texts[4], self.language, self.zone
         );
         self.step = Step::Working(0);
@@ -285,7 +310,7 @@ impl App for Install {
                 ui.text(wrong, Weight::Medium, 15.0, x, 470.0, Color::ACCENT);
             }
             Step::Disk => {
-                head(ui, l.t("Where to install?"), l.t("The whole disk is used and everything on it is erased"));
+                head(ui, l.t("Where to install?"), l.t("Nothing is changed yet: the next page asks what to do with the disk"));
                 match &self.disks {
                     None => drop(ui.text(l.t("Looking for disks…"), Weight::Medium, 17.0, x, 200.0, Color::SOFT)),
                     Some(d) if d.is_empty() => drop(ui.text(l.t("No disk with at least 16 GB was found"), Weight::Medium, 17.0, x, 200.0, Color::SOFT)),
@@ -311,16 +336,46 @@ impl App for Install {
             }
             Step::Sure => {
                 let Some(d) = self.chosen().cloned() else { return };
-                head(ui, l.t("Everything on this disk will be erased"), l.t("This cannot be undone. Copy what you want to keep to another disk first"));
+                if self.keep.is_some() {
+                    head(ui, l.t("Yurt OS goes beside Windows"), l.t("Windows gets smaller. Copy important files to another disk first, in case the power goes out"));
+                } else {
+                    head(ui, l.t("Everything on this disk will be erased"), l.t("This cannot be undone. Copy what you want to keep to another disk first"));
+                }
                 let r = Rect::new(x, 180.0, right - x, 108.0);
                 ui.round(r, 24.0, Color::ACCENT.alpha(0.16));
                 let name = ui.fit(&format!("{}  {}", if d.model.is_empty() { &d.dev } else { &d.model }, size(d.bytes)), Weight::Semi, 21.0, r.w - 56.0);
                 ui.text(&name, Weight::Semi, 21.0, r.x + 28.0, r.y + 38.0, Color::TEXT);
                 let holds = Self::holds(l, &d);
                 ui.text(&holds, Weight::Medium, 16.0, r.x + 28.0, r.y + 72.0, Color::ACCENT);
-                ui.text(l.t("Erase this disk"), Weight::Semi, 18.0, x, 338.0, Color::TEXT);
-                ui.text(l.t("Programs, photos and documents on it are lost"), Weight::Regular, 14.0, x, 362.0, Color::SOFT);
-                ui.switch(self.erase, right, 348.0, Act::Erase);
+                let mut y = 338.0;
+                if let Some((_, most)) = &d.beside {
+                    ui.text(l.t("Windows"), Weight::Semi, 18.0, x, y, Color::TEXT);
+                    ui.choice(&[(l.t("Keep"), Act::Keep(true)), (l.t("Erase"), Act::Keep(false))], self.keep.is_none() as usize, right, y);
+                    y += 62.0;
+                    if let Some(room) = self.keep {
+                        ui.text(l.t("Room for Yurt OS"), Weight::Semi, 18.0, x, y, Color::TEXT);
+                        let all = rooms(*most);
+                        let names: Vec<String> = all.iter().map(|n| format!("{n} GB")).collect();
+                        let show: Vec<(&str, Act)> = names.iter().zip(&all).map(|(t, n)| (t.as_str(), Act::Room(*n))).collect();
+                        ui.choice(&show, all.iter().position(|n| *n == room).unwrap_or(0), right, y);
+                        y += 62.0;
+                    }
+                } else if d.holds == "windows" {
+                    ui.text(l.t(match d.no.as_str() {
+                        "asleep" => "Windows cannot stay: it is not fully shut down. In Windows, hold Shift and click Shut down",
+                        "bitlocker" => "Windows cannot stay: its disk is locked with BitLocker. Switch that off in Windows first",
+                        "damaged" => "Windows cannot stay: its disk needs a check. Run chkdsk in Windows first",
+                        "firmware" => "Windows cannot stay: start this USB drive in the same way, UEFI or BIOS, as Windows",
+                        "slots" => "Windows cannot stay: this disk has no free place for another partition",
+                        "space" => "Windows cannot stay: it does not have enough free space to give",
+                        _ => "Windows cannot stay on this disk",
+                    }), Weight::Medium, 14.0, x, 314.0, Color::SOFT);
+                    y += 16.0;
+                }
+                let (t, about) = if self.keep.is_some() { ("Make Windows smaller", "Its files stay. The start menu asks which system to open") } else { ("Erase this disk", "Programs, photos and documents on it are lost") };
+                ui.text(l.t(t), Weight::Semi, 18.0, x, y, Color::TEXT);
+                ui.text(l.t(about), Weight::Regular, 14.0, x, y + 24.0, Color::SOFT);
+                ui.switch(self.erase, right, y + 10.0, Act::Erase);
             }
             Step::Working(n) => {
                 head(ui, l.t("Installing"), l.t("Do not turn off the computer and leave the USB drive in"));
@@ -339,6 +394,8 @@ impl App for Install {
                     "changed" | "disk" => "The disk is not the one that was chosen. Nothing was erased",
                     "small" => "The disk is too small. Nothing was erased",
                     "confirm" | "user" | "password" | "host" | "language" | "zone" | "name" | "program" => "The answers were not accepted. Nothing was erased",
+                    "room" => "Windows cannot give that much room. Nothing was changed",
+                    "resize" => "Windows could not be made smaller. Start Windows once and let it check its disk",
                     "write" | "copy" => "The disk could not be written. It may be damaged",
                     _ => "Something went wrong. You can try again",
                 }));
@@ -355,7 +412,7 @@ impl App for Install {
                 if self.step != Step::Place {
                     ui.button(l.t("Back"), back, Act::Back);
                 }
-                let t = l.t(if self.step == Step::Sure { "Erase and install" } else { "Next" });
+                let t = l.t(if self.step == Step::Sure && self.keep.is_some() { "Install" } else if self.step == Step::Sure { "Erase and install" } else { "Next" });
                 if self.ready() {
                     ui.hit(go, Act::Next);
                     ui.round(go, 21.0, Color::ACCENT);
@@ -388,6 +445,11 @@ impl App for Install {
             Act::Show => self.show = !self.show,
             Act::Disk(i) => (self.disk, self.erase) = (Some(i), false),
             Act::Erase => self.erase = !self.erase,
+            Act::Keep(k) => {
+                self.erase = false;
+                self.keep = self.chosen().and_then(|d| d.beside.as_ref()).filter(|_| k).map(|b| rooms(b.1)[rooms(b.1).len() / 2]);
+            }
+            Act::Room(n) => (self.keep, self.erase) = (Some(n), false),
             Act::Again => self.look(cx.wake),
             Act::Back => {
                 self.step = match self.step {
@@ -404,7 +466,10 @@ impl App for Install {
             Act::Next if self.ready() => match self.step {
                 Step::Place => (self.step, self.at) = (Step::Person, 1),
                 Step::Person => self.step = Step::Disk,
-                Step::Disk => (self.step, self.erase) = (Step::Sure, false),
+                Step::Disk => {
+                    self.step = Step::Sure;
+                    self.act(Act::Keep(true), cx); // Windows stays unless the person says otherwise
+                }
                 Step::Sure => self.start(cx),
                 _ => {}
             },
@@ -453,5 +518,8 @@ mod tests {
     fn disk_list() {
         let d = disks("/dev/sda\tid_1\t640135028736\tTOSHIBA MK\twindows\nbroken\n");
         assert_eq!((d.len(), d[0].holds.as_str(), size(d[0].bytes)), (1, "windows", "640 GB".into()));
+        let d = disks("/dev/sda\ta\t1\tX\twindows\t/dev/sda2 120\n/dev/sdb\tb\t1\tY\twindows\t- asleep\n");
+        assert_eq!((d[0].beside.clone(), d[1].beside.clone(), d[1].no.as_str()), (Some(("/dev/sda2".into(), 120)), None, "asleep"));
+        assert_eq!((rooms(120), rooms(20)), (vec![40, 60, 120], vec![20]));
     }
 }

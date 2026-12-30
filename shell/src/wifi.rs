@@ -79,7 +79,7 @@ impl Wifi {
         MessageBuilder::new().call(member).with_interface(format!("{IWD}.{interface}")).on(object).at(IWD).build()
     }
     fn send(&mut self, m: &MarshalledMessage) -> Option<u32> {
-        self.conn.send.send_message_write_all(m).ok()
+        crate::bus::send(&mut self.conn, m)
     }
     fn ask(&mut self, m: &MarshalledMessage, a: Ask) {
         if let Some(s) = self.send(m) {
@@ -199,9 +199,9 @@ impl Wifi {
                 let _ = r.body.push_param(std::mem::take(&mut self.password));
                 r
             }
-            Some("RequestPassphrase") => h.make_error_response("net.connman.iwd.Agent.Error.Canceled", None),
+            Some("RequestPassphrase") => crate::bus::refuse(h, "net.connman.iwd.Agent.Error.Canceled"),
             Some("Release" | "Cancel") => h.make_response(),
-            _ => std_msg::unknown_method(h),
+            _ => crate::bus::refuse(h, "org.freedesktop.DBus.Error.UnknownMethod"),
         }
     }
 }

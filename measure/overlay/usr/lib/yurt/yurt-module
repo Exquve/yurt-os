@@ -63,7 +63,7 @@ remove(){
 say 1; dpkg --configure -a > /run/yurt/module.log 2>&1 9>&- || fail "dpkg"
 if [ "$WHAT" = add ]; then
   # a day old list of packages is good enough
-  if [ -z "$(find /var/lib/apt/lists -maxdepth 1 -name '*Packages*' -mmin -1440 2>/dev/null | head -1)" ]; then say 3; apt update -o APT::Update::Error-Mode=any > /run/yurt/module.log 2>&1 9>&- || fail "internet"; fi
+  if [ -z "$(find /var/lib/apt/lists -maxdepth 1 -name '*Packages*' -mmin -1440 2>/dev/null | head -1)" ]; then say 3; /usr/lib/yurt/yurt-lists > /run/yurt/module.log 2>&1 9>&- || fail "internet"; fi
   say 10; add "$NAME"; apt-get clean
 else remove "$NAME"; fi
 say "done"

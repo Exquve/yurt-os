@@ -534,10 +534,9 @@ impl Shell {
 
     fn read_status(&mut self) {
         let hidden = self.hidden();
-        if !hidden.is_empty() {
-            let visible: Vec<_> = self.items.iter().filter(|i| i.open > 0 && !hidden.iter().any(|h| h.eq_ignore_ascii_case(&i.id))).filter_map(|i| apps::program(i.app.as_ref()?.exec.first()?)).collect();
-            self.sleep.check(hidden, &visible);
-        }
+        let visible: Vec<_> = self.items.iter().filter(|i| !hidden.is_empty() && i.open > 0 && !hidden.iter().any(|h| h.eq_ignore_ascii_case(&i.id))).filter_map(|i| apps::program(i.app.as_ref()?.exec.first()?)).collect();
+        // also with none hidden, so that the time of an app that is back starts again
+        self.sleep.check(hidden, &visible);
         let (net, battery) = (system::net("/sys", "/proc"), system::battery("/sys"));
         if (net, battery) != (self.net, self.battery) {
             (self.net, self.battery) = (net, battery);

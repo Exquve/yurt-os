@@ -1,0 +1,20 @@
+# Written, but not tested on real hardware
+
+These parts work in our tests on virtual computers or with pretend devices. Nobody has tried them with the real thing yet.
+If you do, please open an issue and tell what happened, whether it worked or not.
+
+| Part | Tested so far | Missing |
+|---|---|---|
+| Installing on a whole disk | Virtual PCs, old BIOS and UEFI with Secure Boot | A real internal disk |
+| Installing beside Windows | Virtual PCs with a pretend Windows; its files are compared before and after | A real Windows 10 or 11. **Back up first** |
+| Going back after a bad update | Virtual PCs, with an update that breaks the start | A real one |
+| NVIDIA module | The driver is built and installed in a copy of the system | Any NVIDIA card |
+| Bluetooth module | A pretend Bluetooth service: pairing, codes, refusing strangers | Real adapters, headphones, controllers, keyboards |
+| Controllers: PS4, PS5, Xbox | Reading of recorded device lists and button events. The drivers are Linux' own | Every real controller, by cable and Bluetooth |
+| Controllers: PS3, 8BitDo, Switch, steering wheels | Nothing | Everything; the ones Linux knows should work by cable |
+| Lock before sleep | Nothing | Everything |
+| Game mode | One light game on an old Intel laptop | Heavy games, Steam |
+| Screens above Full HD, several screens | Virtual screens | Real ones |
+
+Works on a real computer (Sony Vaio of 2011, Intel HD 3000, 4 GB RAM), started from USB: the desktop, Wi-Fi, sound,
+Chrome with video, Files, Settings, Tasks, sleeping apps, screenshots, adding and removing modules.

@@ -1,0 +1,5 @@
+# Our own programs: the files of the newest release on GitHub. HTTPS and the GitHub account vouch for them.
+Types: deb
+URIs: https://github.com/Exquve/yurt-os/releases/latest/download/
+Suites: ./
+Trusted: yes

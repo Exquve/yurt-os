@@ -72,7 +72,7 @@ pub fn apps() -> Vec<Module> {
         let there = here(&id) || Path::new("/var/lib/dpkg/info").join(format!("{first}.list")).exists();
         parse(&id, &text, there)
     }).collect();
-    let place = |m: &Module| ["Internet", "Work", "Pictures", "Music and video", "Games"].iter().position(|g| *g == m.group);
+    let place = |m: &Module| ["Internet", "Work", "Pictures", "Music and video", "Games", "Tools"].iter().position(|g| *g == m.group);
     all.sort_by_key(|m| (place(m), m.name.to_lowercase()));
     all
 }

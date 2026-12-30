@@ -6,9 +6,16 @@
 set -eu; T=$1 R=$2; E=$(findmnt -no UUID "$T/boot/efi"); G=$T/boot/efi/grub
 mkdir -p "$G" "$T/boot/efi/EFI/"{BOOT,debian,yurt}
 [ -e "$G/grubenv" ] || grub-editenv "$G/grubenv" create
+read -r kind id 2>/dev/null < "$T/etc/yurt/windows" || kind=
+wait=0 style=hidden windows=
+if [ -n "$kind" ]; then wait=5 style=menu; fi
+case $kind in
+efi) windows="menuentry \"Windows\" { search --no-floppy --fs-uuid --set=root $id ; chainloader /EFI/Microsoft/Boot/bootmgfw.efi }";;
+bios) windows="menuentry \"Windows\" { insmod part_msdos ; insmod ntfs ; search --no-floppy --fs-uuid --set=root $id ; parttool \${root} hidden- ; drivemap -s (hd0) \${root} ; chainloader +1 }";;
+esac
 cat > "$G/grub.cfg.new" <<L
-set timeout=0
-set timeout_style=hidden
+set timeout=$wait
+set timeout_style=$style
 insmod all_video
 insmod btrfs
 set gfxpayload=keep
@@ -22,12 +29,13 @@ elif [ "\$trial" = 1 ]; then set trial=back; save_env trial; set default=1
 elif [ "\$trial" = back ]; then set default=1
 fi
 # Shift or Esc held while starting shows the menu
-if keystatus --shift; then set timeout=10; set timeout_style=menu; else if sleep --interruptible 1; then true; else set timeout=10; set timeout_style=menu; fi; fi
+if [ "\$timeout" != 0 ]; then true; elif keystatus --shift; then set timeout=10; set timeout_style=menu; else if sleep --interruptible 1; then true; else set timeout=10; set timeout_style=menu; fi; fi
 search --no-floppy --fs-uuid --set=root $R
 set A="root=UUID=$R rw quiet loglevel=3 transparent_hugepage=never systemd.gpt_auto=0 panic=10"
 menuentry "Yurt OS" { linux /@/vmlinuz \$A rootflags=subvol=@ ; initrd /@/initrd.img }
 menuentry "Yurt OS, before the last update" { linux /@old/vmlinuz \$A rootflags=subvol=@old ; initrd /@old/initrd.img }
 menuentry "Yurt OS, if the screen stays black" { linux /@/vmlinuz \$A rootflags=subvol=@ nomodeset ; initrd /@/initrd.img }
+$windows
 L
 grub-script-check "$G/grub.cfg.new"; mv "$G/grub.cfg.new" "$G/grub.cfg"
 # Debian's signed files; they look for their settings in EFI/debian

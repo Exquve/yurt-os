@@ -4,7 +4,7 @@ systemd-sysv systemd-resolved systemd-timesyncd dbus dbus-user-session libpam-sy
 linux-image-amd64 initramfs-tools zstd intel-microcode grub-pc-bin grub2-common grub-efi-amd64-signed shim-signed
 firmware-iwlwifi firmware-realtek firmware-atheros firmware-brcm80211 firmware-misc-nonfree wireless-regdb
 # installer
-btrfs-progs dosfstools efibootmgr
+btrfs-progs dosfstools efibootmgr ntfs-3g
 # network
 iwd
 # desktop and graphics

@@ -1,6 +1,6 @@
 //! D-Bus: receives notifications from apps and follows the playing music.
 use rustbus::connection::{Timeout, get_session_bus_path, ll_conn::DuplexConn};
-use rustbus::message_builder::{MarshalledMessage, MessageBuilder, MessageType};
+use rustbus::message_builder::{DynamicHeader, MarshalledMessage, MessageBuilder, MessageType};
 use rustbus::standard_messages as std_msg;
 use rustbus::wire::unmarshal::traits::Variant;
 use std::{collections::HashMap, os::fd::AsRawFd, time::{Duration, Instant}};
@@ -69,6 +69,54 @@ pub fn plain(s: &str) -> String {
     out.trim().chars().take(300).collect()
 }
 
+/// An answer that refuses a call; to be sent with `send`.
+pub fn refuse(h: &DynamicHeader, name: &str) -> MarshalledMessage {
+    let mut m = h.make_error_response(name, None);
+    m.typ = MessageType::Error;
+    m
+}
+
+/// rustbus sends its error answers as ordinary ones and leaves the name out, which the caller takes for a yes.
+/// So those are written here.
+pub fn send(conn: &mut DuplexConn, m: &MarshalledMessage) -> Option<u32> {
+    if m.typ != MessageType::Error {
+        return conn.send.send_message_write_all(m).ok();
+    }
+    let bytes = error(m.dynheader.response_serial?, m.dynheader.destination.as_deref()?, m.dynheader.error_name.as_deref()?);
+    let fd = conn.recv.as_raw_fd();
+    let mut left = &bytes[..];
+    while !left.is_empty() {
+        // SAFETY: the pointer and length are those of a living slice
+        let n = unsafe { libc::send(fd, left.as_ptr().cast(), left.len(), libc::MSG_NOSIGNAL) };
+        left = left.get(usize::try_from(n).ok()?..)?;
+    }
+    Some(0)
+}
+
+/// The bytes of an error message without a body.
+fn error(to: u32, whom: &str, name: &str) -> Vec<u8> {
+    fn field(b: &mut Vec<u8>, code: u8, kind: u8) {
+        b.resize(b.len().next_multiple_of(8), 0);
+        b.extend([code, 1, kind, 0]);
+    }
+    // little endian, error, no answer wanted, version 1; no body; any serial but 0
+    let mut b = vec![b'l', 3, 1, 1, 0, 0, 0, 0];
+    b.extend(u32::MAX.to_le_bytes());
+    b.extend([0; 4]);
+    field(&mut b, 5, b'u');
+    b.extend(to.to_le_bytes());
+    for (code, t) in [(4, name), (6, whom)] {
+        field(&mut b, code, b's');
+        b.extend((t.len() as u32).to_le_bytes());
+        b.extend(t.as_bytes());
+        b.push(0);
+    }
+    let len = (b.len() - 16) as u32;
+    b[12..16].copy_from_slice(&len.to_le_bytes());
+    b.resize(b.len().next_multiple_of(8), 0);
+    b
+}
+
 impl Bus {
     pub fn connect() -> Result<Bus, rustbus::connection::Error> {
         let mut conn = DuplexConn::connect_to_bus(get_session_bus_path()?, false)?;
@@ -88,7 +136,7 @@ impl Bus {
     }
 
     fn send(&mut self, m: MarshalledMessage) -> Option<u32> {
-        self.conn.send.send_message_write_all(&m).ok()
+        send(&mut self.conn, &m)
     }
 
     fn ask(&mut self, player: &str) {
@@ -161,7 +209,7 @@ impl Bus {
     fn call(&mut self, m: &MarshalledMessage) -> (Option<Event>, MarshalledMessage) {
         let mut r = m.dynheader.make_response();
         if m.dynheader.interface.as_deref().is_some_and(|i| i != NOTE) {
-            return (None, std_msg::unknown_method(&m.dynheader));
+            return (None, refuse(&m.dynheader, "org.freedesktop.DBus.Error.UnknownMethod"));
         }
         match m.dynheader.member.as_deref() {
             Some("Notify") => match self.notify(m) {
@@ -169,7 +217,7 @@ impl Bus {
                     let _ = r.body.push_param(n.id);
                     (Some(Event::Note(n)), r)
                 }
-                None => (None, std_msg::invalid_args(&m.dynheader, Some("susssasa{sv}i"))),
+                None => (None, refuse(&m.dynheader, "org.freedesktop.DBus.Error.InvalidArgs")),
             },
             Some("CloseNotification") => {
                 let id = m.body.parser().get::<u32>().unwrap_or(0);
@@ -184,7 +232,7 @@ impl Bus {
                 let _ = r.body.push_param4("Yurt OS", "Yurt OS", env!("CARGO_PKG_VERSION"), "1.2");
                 (None, r)
             }
-            _ => (None, std_msg::unknown_method(&m.dynheader)),
+            _ => (None, refuse(&m.dynheader, "org.freedesktop.DBus.Error.UnknownMethod")),
         }
     }
 
@@ -262,7 +310,13 @@ fn track(m: &MarshalledMessage) -> Option<Track> {
 
 #[cfg(test)]
 mod tests {
-    use super::plain;
+    use super::{error, plain};
+    #[test]
+    fn refusal() {
+        let b = error(7, ":1.5", "org.x.No");
+        assert_eq!((b.len() % 8, b[1], &b[24..28]), (0, 3, &[4, 1, b's', 0][..]));
+        assert_eq!(b[12..16], 45u32.to_le_bytes()); // up to the end of ":1.5", without the filling
+    }
     #[test]
     fn notification_text() {
         assert_eq!(plain("<b>Done</b>:\n a &amp;lt; b  "), "Done: a &lt; b");

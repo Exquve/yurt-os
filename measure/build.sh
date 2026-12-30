@@ -35,11 +35,10 @@ grep -q '^yurt:' "$ROOT/etc/passwd" || { chroot "$ROOT" useradd -m -u 1000 -s /b
 tar -C "$B/overlay" --owner=0 --group=0 --mode=u+w,go-w -c . | tar -C "$ROOT" --no-overwrite-dir -x
 # our shell, with its language packs
 (cd "$B/../shell" && cargo build --release --locked --target-dir "$WORK/shell")
-install -Dm755 "$WORK/shell/release/yurt-shell" "$ROOT/usr/bin/yurt-shell"; install -Dm644 -t "$ROOT/usr/share/yurt/lang" "$B"/../shell/lang/*.conf; install -Dm644 -t "$ROOT/usr/share/applications" "$B"/../shell/apps/*.desktop
+"$B/package.sh" "$WORK/shell/release/yurt-shell" "$WORK/packages" > /dev/null; V=$(ls -t "$WORK"/packages/yurt-desktop_*.deb | head -1 | sed 's/.*_\(.*\)_amd64.deb/\1/')
+rm -rf "$ROOT/usr/share/yurt/home"; mkdir -p "$ROOT/run/packages"; cp "$WORK"/packages/yurt-*"_${V}_"*.deb "$ROOT/run/packages/"
+chroot "$ROOT" sh -c 'dpkg -i --force-confnew /run/packages/*.deb' > "$WORK/packages.log" 2>&1 || { cat "$WORK/packages.log"; exit 1; }; rm -r "$ROOT/run/packages"
 [ -z "${DEV:-}" ] || cp "$B"/dev/usr/local/bin/* "$ROOT/usr/local/bin/"  # see dev/
-# what a person gets on an installed system: the same settings, without the measurement, and locked at the start
-rm -rf "$ROOT/usr/share/yurt/home"; cp -r "$B/overlay/home/yurt" "$ROOT/usr/share/yurt/home"
-printf '%s\n' 'touch "$XDG_RUNTIME_DIR/desktop-started"' 'yurt-shell lock >/dev/null 2>&1 &' "$(sed -n '2,4p' "$B/overlay/home/yurt/.config/labwc/autostart")" > "$ROOT/usr/share/yurt/home/.config/labwc/autostart"
 chroot "$ROOT" chown -R yurt:yurt /home/yurt; chmod 440 "$ROOT/etc/sudoers.d/yurt"
 echo yurt > "$ROOT/etc/hostname"; printf '127.0.0.1 localhost yurt\n' > "$ROOT/etc/hosts"; echo LANG=C.UTF-8 > "$ROOT/etc/default/locale"
 ln -sf /usr/share/zoneinfo/Etc/UTC "$ROOT/etc/localtime"; ln -sf ../run/systemd/resolve/stub-resolv.conf "$ROOT/etc/resolv.conf"

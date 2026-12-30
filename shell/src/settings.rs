@@ -1,7 +1,7 @@
 //! Settings. Every change is saved at once and the desktop follows.
 use crate::{
-    config::{self, Config, Style, WALLPAPER}, control, draw::{Color, Photo, Rect, Weight}, icons, lang::{LANG_DIR, Lang}, modules::{self, Module, State},
-    system, updates::{self, Updates}, window::{App, CARD, Cx, Keysym, Ui, Wake, reload},
+    bluetooth::{Bluetooth, Code, Do}, config::{self, Config, Style, WALLPAPER}, control, controllers::{self, Controller, Test}, draw::{Color, Photo, Rect, Weight}, icons, lang::{LANG_DIR, Lang}, modules::{self, Module, State},
+    system, updates::{self, Updates}, window::{App, CARD, Cx, DARK, Keysym, Ui, Wake, reload},
 };
 use std::{fs, path::PathBuf, process::{Command, Stdio}, sync::mpsc::{Receiver, channel}, time::{Duration, Instant}};
 
@@ -11,6 +11,8 @@ pub enum Page {
     Screen,
     Sound,
     Internet,
+    Bluetooth,
+    Controllers,
     Notes,
     Apps,
     Modules,
@@ -38,6 +40,8 @@ pub enum Act {
     Keyboard(&'static str),
     Update(&'static str),
     Restart,
+    Blue(Do),
+    Pad(String),
 }
 
 struct Output {
@@ -55,6 +59,10 @@ enum News {
 }
 
 pub struct Settings {
+    blue: Option<Bluetooth>,
+    pads: Vec<Controller>,
+    test: Option<Test>,
+    ticks: u32,
     page: Page,
     config: Config,
     pictures: Vec<(String, Option<Photo>)>,
@@ -160,6 +168,7 @@ fn about() -> Vec<(&'static str, String)> {
 impl Settings {
     pub fn new(_: &Wake, _: &Lang) -> Self {
         Settings {
+            blue: None, pads: vec![], test: None, ticks: 0,
             page: Page::Look, config: Config::load(), pictures: vec![], asked: false, volume: None, outputs: vec![], light: None, languages: languages(), keyboard: config::keyboard(),
             zones: vec![], zone: String::new(), input: String::new(), failed: false, next_set: Instant::now(), pending: None, about: vec![], apps: vec![], modules: vec![], change: None, updates: updates::here().then(updates::read), asked_update: None, news: channel(),
         }
@@ -184,7 +193,10 @@ impl Settings {
         *cx.scroll = 0.0;
         self.failed = false;
         self.input.clear();
+        (self.blue, self.test) = (None, None);
         match p {
+            Page::Bluetooth => self.blue = Bluetooth::open(cx.wake),
+            Page::Controllers => self.pads = controllers::all(),
             Page::Look => {}
             Page::Screen => self.light = system::light("/sys").map(|l| (l.1 as f32 * 100.0 / l.2 as f32).round() as u32),
             Page::Sound => self.sound(cx),
@@ -279,13 +291,26 @@ impl App for Settings {
         "Settings"
     }
     fn every(&self) -> Option<Duration> {
-        self.pending.map(|_| Duration::from_millis(100)).or((self.working() || self.asked_update.is_some()).then_some(Duration::from_millis(400))).or((self.page == Page::Look && !self.asked).then_some(Duration::from_millis(1)))
+        self.pending.map(|_| Duration::from_millis(100)).or((self.page == Page::Controllers).then_some(Duration::from_millis(50))).or((self.working() || self.asked_update.is_some()).then_some(Duration::from_millis(400))).or((self.page == Page::Look && !self.asked).then_some(Duration::from_millis(1)))
     }
     fn tick(&mut self, cx: &mut Cx) -> bool {
         if !self.asked {
             self.pictures(cx, 158, 100);
         }
         self.slow_set();
+        if self.page == Page::Controllers {
+            let mut new = self.test.as_mut().is_some_and(Test::read);
+            self.ticks = self.ticks.wrapping_add(1);
+            if self.ticks % 20 == 0 {
+                let pads = controllers::all();
+                new |= pads != self.pads;
+                self.pads = pads;
+                if self.test.as_ref().is_some_and(|t| !self.pads.iter().any(|p| p.js == t.js)) {
+                    self.test = None;
+                }
+            }
+            return new;
+        }
         if self.asked_update.is_some() {
             let new = Some(updates::read());
             return std::mem::replace(&mut self.updates, new.clone()) != new;
@@ -315,6 +340,10 @@ impl App for Settings {
                 }
                 News::Sound(v, o) => (self.volume, self.outputs) = (v, o),
                 News::Module(id, s) => {
+                    if id == "bluetooth" && s == State::Done {
+                        // the sound service looks for its Bluetooth part only when it starts
+                        crate::apps::start(&["systemctl", "--user", "try-restart", "wireplumber"].map(String::from));
+                    }
                     self.change = Some((id, s));
                     self.modules = modules::all();
                 }
@@ -333,22 +362,27 @@ impl App for Settings {
         ui.text(l.t("Settings"), Weight::Semi, 19.0, 62.0, 36.0, Color::TEXT);
         ui.window_buttons(36.0);
         let mut y = 80.0;
-        for (icon, name, p) in [
+        let hidden = |p: Page| match p {
+            Page::Updates => self.updates.is_none(),
+            Page::Bluetooth => !modules::here("bluetooth"),
+            Page::Controllers => !modules::here("controllers"),
+            _ => false,
+        };
+        let all: Vec<_> = [
             (icons::PICTURE, l.t("Appearance"), Page::Look), (icons::SCREEN, l.t("Screen"), Page::Screen), (icons::VOLUME, l.t("Sound"), Page::Sound),
-            (icons::GLOBE, l.t("Internet"), Page::Internet), (icons::BELL, l.t("Notifications"), Page::Notes), (icons::GRID, l.t("Apps"), Page::Apps), (icons::MODULES, l.t("Modules"), Page::Modules), (icons::DOCUMENT, l.t("Language"), Page::Language),
+            (icons::GLOBE, l.t("Internet"), Page::Internet), (icons::BLUETOOTH, l.t("Bluetooth"), Page::Bluetooth), (icons::PAD, l.t("Controllers"), Page::Controllers), (icons::BELL, l.t("Notifications"), Page::Notes), (icons::GRID, l.t("Apps"), Page::Apps), (icons::MODULES, l.t("Modules"), Page::Modules), (icons::DOCUMENT, l.t("Language"), Page::Language),
             (icons::RESTART, l.t("Updates"), Page::Updates), (icons::CLOCK, l.t("Time"), Page::Time), (icons::INFO, l.t("About"), Page::About),
-        ] {
-            if p == Page::Updates && self.updates.is_none() {
-                continue;
-            }
-            let (r, on) = (Rect::new(20.0, y, 236.0, 46.0), p == self.page);
+        ].into_iter().filter(|p| !hidden(p.2)).collect();
+        let step = ((ui.h - 96.0) / all.len() as f32).min(50.0);
+        for (icon, name, p) in all {
+            let (r, on) = (Rect::new(20.0, y, 236.0, step - 4.0), p == self.page);
             let over = ui.hit(r, Act::Go(p));
             if on || over {
                 ui.round(r, 23.0, Color::TEXT.alpha(if on { 0.13 } else { 0.06 }));
             }
-            ui.icon(icon, 20.0, 38.0, y + 13.0, if on { Color::ACCENT } else { Color::SOFT });
-            ui.text(name, if on { Weight::Semi } else { Weight::Medium }, 17.0, 72.0, y + 23.0, if on { Color::TEXT } else { Color::SOFT });
-            y += 50.0;
+            ui.icon(icon, 20.0, 38.0, r.y + r.h / 2.0 - 10.0, if on { Color::ACCENT } else { Color::SOFT });
+            ui.text(name, if on { Weight::Semi } else { Weight::Medium }, 17.0, 72.0, r.y + r.h / 2.0, if on { Color::TEXT } else { Color::SOFT });
+            y += step;
         }
 
         let (x, right, top) = (304.0, ui.w - 32.0, 84.0);
@@ -436,6 +470,97 @@ impl App for Settings {
                 let (mid, next) = line(ui, y, l.t("Internet"), state, 220.0);
                 ui.button(l.t("Choose a network"), Rect::new(right - 200.0, mid - 19.0, 200.0, 38.0), Act::Networks);
                 y = next;
+            }
+            Page::Bluetooth => {
+                let b = self.blue.as_ref().map(Bluetooth::read).unwrap_or_default();
+                let Some(on) = b.on else {
+                    ui.text(l.t("No Bluetooth found in this computer"), Weight::Medium, 17.0, x, y + 24.0, Color::SOFT);
+                    return ui.clip(None);
+                };
+                let (mid, next) = line(ui, y, l.t("Bluetooth"), l.t(if on { "Devices nearby are shown while this page is open" } else { "Off" }), 100.0);
+                ui.switch(on, right, mid, Act::Blue(Do::Power(!on)));
+                y = next;
+                if let Some(code) = &b.code {
+                    let r = Rect::new(x, y, right - x, 96.0);
+                    ui.round(r, 24.0, Color::ACCENT.alpha(0.16));
+                    let (what, n) = match code {
+                        Code::Same(n) => (l.t("Does the device show the same number?"), n),
+                        Code::Type(n) => (l.t("Type this on the device, then press Enter"), n),
+                    };
+                    ui.text(what, Weight::Medium, 15.0, x + 24.0, y + 28.0, Color::SOFT);
+                    ui.text(n, Weight::Semi, 28.0, x + 24.0, y + 64.0, Color::TEXT);
+                    if matches!(code, Code::Same(_)) {
+                        ui.button(l.t("No"), Rect::new(right - 228.0, y + 29.0, 96.0, 38.0), Act::Blue(Do::Answer(false)));
+                        ui.button(l.t("Yes"), Rect::new(right - 120.0, y + 29.0, 96.0, 38.0), Act::Blue(Do::Answer(true)));
+                    }
+                    y += 112.0;
+                }
+                for d in b.list.iter().filter(|_| on).take(30) {
+                    let busy = b.busy.as_ref() == Some(&d.path);
+                    let what = if busy {
+                        l.t("Connecting…").to_string()
+                    } else if b.failed.as_ref() == Some(&d.path) {
+                        l.t("Could not connect. Is the device on, near and waiting for a new connection?").into()
+                    } else if let (true, Some(n)) = (d.connected, d.battery) {
+                        format!("{}, {}", l.t("Connected"), l.percent(n as u32))
+                    } else {
+                        l.t(if d.connected { "Connected" } else if d.paired { "Known" } else { "New" }).into()
+                    };
+                    let (mid, next) = line(ui, y, &d.name, &what, 260.0);
+                    if !busy && b.busy.is_none() {
+                        let (t, a) = if d.connected { (l.t("Disconnect"), Do::Disconnect(d.path.clone())) } else { (l.t("Connect"), Do::Connect(d.path.clone())) };
+                        ui.button(t, Rect::new(right - 130.0, mid - 19.0, 130.0, 38.0), Act::Blue(a));
+                        if d.paired {
+                            ui.button(l.t("Forget"), Rect::new(right - 246.0, mid - 19.0, 104.0, 38.0), Act::Blue(Do::Forget(d.path.clone())));
+                        }
+                    }
+                    y = next;
+                }
+                if on && b.list.is_empty() {
+                    ui.text(l.t("Looking for devices…"), Weight::Medium, 17.0, x, y + 24.0, Color::SOFT);
+                    y += 48.0;
+                }
+                if on {
+                    ui.text(l.t("PlayStation: hold Create (Share) and PS until the light blinks. Xbox: hold the pair button"), Weight::Regular, 14.0, x, y + 14.0, Color::SOFT);
+                    y += 40.0;
+                }
+            }
+            Page::Controllers => {
+                if self.pads.is_empty() {
+                    ui.text(l.t("No controller is connected"), Weight::Semi, 18.0, x, y + 13.0, Color::TEXT);
+                    ui.text(l.t(if modules::here("bluetooth") { "Plug it in with a cable, or connect it on the Bluetooth page" } else { "Plug it in with a cable. For no cable, add the Bluetooth module" }), Weight::Regular, 14.0, x, y + 36.0, Color::SOFT);
+                    y += 74.0;
+                }
+                for p in &self.pads {
+                    let mut what = l.t(if p.wireless { "Bluetooth" } else { "Cable" }).to_string();
+                    if let Some(n) = p.battery {
+                        what += &format!(", {} {}", l.t("battery"), l.percent(n as u32));
+                    }
+                    let (mid, next) = line(ui, y, &p.name, &what, 200.0);
+                    let test = self.test.as_ref().filter(|t| t.js == p.js);
+                    if test.is_none() {
+                        ui.button(l.t("Try the buttons"), Rect::new(right - 170.0, mid - 19.0, 170.0, 38.0), Act::Pad(p.js.clone()));
+                    }
+                    y = next;
+                    if let Some(t) = test {
+                        let r = Rect::new(x, y - 8.0, right - x, 150.0);
+                        ui.round(r, 24.0, Color::TEXT.alpha(0.06));
+                        for i in 0..t.buttons.min(20) {
+                            let r = Rect::new(x + 22.0 + (i % 10) as f32 * 42.0, y + 12.0 + (i / 10) as f32 * 44.0, 34.0, 34.0);
+                            let on = t.down.contains(&i);
+                            ui.round(r, 17.0, if on { Color::ACCENT } else { Color::TEXT.alpha(0.1) });
+                            ui.centre(&(i + 1).to_string(), Weight::Semi, 14.0, r, if on { DARK } else { Color::SOFT });
+                        }
+                        for (i, a) in [(0, 1), (3, 4)].iter().enumerate() {
+                            let (cx, cy) = (right - 180.0 + i as f32 * 100.0, y + 56.0);
+                            ui.round(Rect::new(cx - 40.0, cy - 40.0, 80.0, 80.0), 40.0, Color::TEXT.alpha(0.1));
+                            let at = |n: usize| t.axes.get(n).copied().unwrap_or(0.0).clamp(-1.0, 1.0) * 28.0;
+                            ui.round(Rect::new(cx - 9.0 + at(a.0), cy - 9.0 + at(a.1), 18.0, 18.0), 9.0, Color::ACCENT);
+                        }
+                        ui.text(l.t(if t.buttons == 0 { "This controller cannot be read" } else { "Press the buttons and move the sticks" }), Weight::Regular, 14.0, x + 24.0, y + 118.0, Color::SOFT);
+                        y += 158.0;
+                    }
+                }
             }
             Page::Notes => {
                 let (mid, next) = line(ui, y, l.t("Notifications"), l.t("Silent ones wait in the day panel"), 260.0);
@@ -578,6 +703,12 @@ impl App for Settings {
                     crate::apps::start(&[me.to_string_lossy().into_owned(), "wallpaper".into()]);
                 }
             }
+            Act::Blue(d) => {
+                if let Some(b) = &self.blue {
+                    b.tell(d);
+                }
+            }
+            Act::Pad(js) => self.test = Some(Test::new(&js)),
             Act::Networks => control::tell("open wifi"),
             Act::Sleeps(id) => {
                 let mut v = self.config.awake.clone();

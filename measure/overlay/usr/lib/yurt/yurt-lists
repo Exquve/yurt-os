@@ -1,0 +1,5 @@
+#!/bin/bash
+# Gets the lists of packages. When one of the added sources (ours, Chrome's, …) does not answer, Debian's own still have
+# to arrive: security updates must not wait for the others.
+U=(apt-get update -q -o DPkg::Lock::Timeout=300 -o APT::Update::Error-Mode=any)
+"${U[@]}" || { [ -s /etc/apt/sources.list ] && "${U[@]}" -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0; }

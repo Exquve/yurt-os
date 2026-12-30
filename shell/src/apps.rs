@@ -123,18 +123,30 @@ pub fn all(lang: &str) -> Vec<App> {
     found
 }
 
-/// The app a window belongs to: named like it, or saying so with "StartupWMClass".
+/// Does this desktop entry start a program of that name? Some apps name their window after it.
+fn starts(entry: &str, name: &str) -> bool {
+    entry.lines().take_while(|l| !l.starts_with("[Desktop Action")).find_map(|l| l.strip_prefix("Exec=")).and_then(|e| split(e).into_iter().next()).is_some_and(|p| p.rsplit('/').next().is_some_and(|p| p.eq_ignore_ascii_case(name)))
+}
+
+/// The app a window belongs to: named like it, saying so with "StartupWMClass", or starting a program of that name.
 pub fn of_window(id: &str) -> String {
     let dirs = data_dirs();
     if dirs.iter().any(|d| d.join(format!("applications/{id}.desktop")).is_file()) {
         return id.into();
     }
     let line = format!("startupwmclass={}", id.to_lowercase());
-    dirs.iter()
-        .flat_map(|d| fs::read_dir(d.join("applications")).into_iter().flatten().flatten())
-        .find(|e| fs::read_to_string(e.path()).is_ok_and(|t| t.lines().any(|l| l.to_lowercase() == line)))
-        .and_then(|e| Some(e.file_name().to_str()?.strip_suffix(".desktop")?.to_string()))
-        .unwrap_or(id.into())
+    let mut by_program = None;
+    for e in dirs.iter().flat_map(|d| fs::read_dir(d.join("applications")).into_iter().flatten().flatten()) {
+        let Some(name) = e.file_name().to_str().and_then(|n| n.strip_suffix(".desktop")).map(String::from) else { continue };
+        let t = fs::read_to_string(e.path()).unwrap_or_default();
+        if t.lines().any(|l| l.to_lowercase() == line) {
+            return name;
+        }
+        if by_program.is_none() && starts(&t, id) {
+            by_program = Some(name);
+        }
+    }
+    by_program.unwrap_or(id.into())
 }
 
 /// Every app with the file types it opens, the user's choice first.
@@ -254,6 +266,11 @@ mod tests {
         assert!(parse("x", "[Desktop Entry]\nHidden=true\nExec=a", "en").is_none());
         assert!(parse("x", "", "en").is_none());
         assert_eq!(split("a 100%% \"\""), ["a", "100%", ""]);
+    }
+    #[test]
+    fn window_of_a_program() {
+        let t = "[Desktop Entry]\nName=Racer\nExec=/usr/games/etr %U\n[Desktop Action x]\nExec=other\n";
+        assert!(starts(t, "etr") && starts(t, "ETR") && !starts(t, "other") && !starts(t, "racer"));
     }
     #[test]
     fn menu_search() {

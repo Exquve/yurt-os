@@ -1,0 +1,8 @@
+# Nothing but our own programs may come from there
+Package: *
+Pin: release o=Yurt OS
+Pin-Priority: -1
+
+Package: yurt-desktop yurt-live
+Pin: release o=Yurt OS
+Pin-Priority: 500
