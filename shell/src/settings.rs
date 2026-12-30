@@ -699,6 +699,7 @@ impl App for Settings {
             }
             Act::Wallpaper(p) => {
                 self.set("wallpaper", &p);
+                crate::ground::load(&p);
                 if let Ok(me) = std::env::current_exe() {
                     crate::apps::start(&[me.to_string_lossy().into_owned(), "wallpaper".into()]);
                 }

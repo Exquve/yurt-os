@@ -194,12 +194,13 @@ impl Shell {
         let up = above;
         let place = |r: Rect| Rect { y: r.y + up, ..r };
         let (left, pill, right) = (place(self.rects[0]), place(self.rects[1]), place(self.rects[2]));
+        let screen = place(self.screen((self.surface_height() as i32 * self.factor) as f32));
         let Some(Ok((buffer, px))) = self.panel.as_mut().map(|p| p.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888)) else { return };
         // SAFETY: the pixels belong to the buffer, which lives until the end of this function and is
         // not touched through the pool meanwhile; the drawing code below only needs `self` for text.
         let px: &mut [u8] = unsafe { std::slice::from_raw_parts_mut(px.as_mut_ptr(), px.len()) };
         px.fill(0);
-        let mut cv = Canvas { px, w, h, clip: Rect::new(0.0, 0.0, w as f32, h as f32), alpha: 1.0 };
+        let mut cv = Canvas::new(px, w, h, screen);
         let top = self.rects[0].y + up - 8.0 * s;
         match kind {
             Kind::Menu => self.menu(&mut cv, s, left, top, show),

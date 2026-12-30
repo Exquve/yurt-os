@@ -42,6 +42,13 @@ pub fn pairs(text: &str) -> impl Iterator<Item = (&str, &str)> {
         .filter(|(_, v)| !v.is_empty())
 }
 
+/// A plain wallpaper: "#rrggbb".
+pub fn colour(w: &str) -> Option<[u8; 3]> {
+    let v = w.strip_prefix('#').filter(|v| v.len() == 6 && v.chars().all(|c| c.is_ascii_hexdigit()))?;
+    let n = u32::from_str_radix(v, 16).ok()?;
+    Some([(n >> 16) as u8, (n >> 8) as u8, n as u8])
+}
+
 impl Config {
     pub fn parse(text: &str) -> Self {
         let mut c = Config {

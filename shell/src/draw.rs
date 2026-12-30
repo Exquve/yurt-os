@@ -10,7 +10,6 @@ impl Color {
     pub const SOFT: Color = Color(180, 194, 193, 1.0);
     pub const ACCENT: Color = Color(244, 167, 106, 1.0);
     pub const PALE: Color = Color(243, 241, 236, 0.18);
-    pub const GLASS: Color = Color(15, 30, 34, 0.9);
     pub const EDGE: Color = Color(255, 255, 255, 0.14);
     pub fn alpha(self, a: f32) -> Color {
         Color(self.0, self.1, self.2, self.3 * a)
@@ -56,19 +55,26 @@ pub struct Canvas<'a> {
     pub px: &'a mut [u8],
     pub w: i32,
     pub h: i32,
+    /// Pixels from one row to the next in `px`: more than `w` when this is a part of a larger buffer
+    pub row: i32,
+    /// The whole screen, seen from this buffer: its left top corner is negative when the buffer starts further in
+    pub screen: Rect,
     pub clip: Rect,
     /// Opacity of everything drawn
     pub alpha: f32,
 }
 
-impl Canvas<'_> {
+impl<'a> Canvas<'a> {
+    pub fn new(px: &'a mut [u8], w: i32, h: i32, screen: Rect) -> Self {
+        Canvas { px, w, h, row: w, screen, clip: Rect::new(0.0, 0.0, w as f32, h as f32), alpha: 1.0 }
+    }
     #[inline]
     fn blend(&mut self, x: i32, y: i32, c: Color, cover: f32) {
         let a = (c.3 * cover * self.alpha * 256.0) as u32;
         if a == 0 {
             return;
         }
-        let i = ((y * self.w + x) * 4) as usize;
+        let i = ((y * self.row + x) * 4) as usize;
         let p = &mut self.px[i..i + 4];
         for (d, s) in p.iter_mut().zip([c.2, c.1, c.0, 255]) {
             *d = ((s as u32 * a + *d as u32 * (256 - a) + 128) >> 8).min(255) as u8;
@@ -85,8 +91,11 @@ impl Canvas<'_> {
     pub fn shadow(&mut self, r: Rect, radius: f32, s: f32) {
         let (soft, base) = (26.0 * s, Rect { y: r.y + 8.0 * s, ..r });
         let (x0, y0, x1, y1) = self.bounds(Rect::new(base.x - soft, base.y - soft, base.w + 2.0 * soft, base.h + 2.0 * soft));
+        // what the glass surely covers
+        let (in0, in1) = ((r.x + radius) as i32 + 1, (r.x + r.w - radius) as i32 - 1);
         for y in y0..y1 {
-            for x in x0..x1 {
+            let covered = y as f32 >= r.y + 2.0 && y as f32 + 3.0 <= r.y + r.h && in1 > in0;
+            for x in (x0..if covered { in0.min(x1) } else { x1 }).chain(if covered { in1.max(x0)..x1 } else { 0..0 }) {
                 let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
                 if distance(fx, fy, &r, radius) < -1.0 {
                     continue; // hidden below the glass, which stays as clear as designed
@@ -117,15 +126,49 @@ impl Canvas<'_> {
 
     /// The ground of a window. Not see-through: other windows behind it would make text hard to read.
     pub fn pane(&mut self, r: Rect, radius: f32, s: f32) {
-        self.round(r, radius, Color(15, 30, 34, 1.0));
-        self.edge(r, radius, s);
+        self.frost(r, radius, 0.76);
+        if radius > 0.0 {
+            self.edge(r, radius, s);
+        }
     }
 
     pub fn glass(&mut self, r: Rect, radius: f32, s: f32) {
         let radius = radius.min(r.w / 2.0).min(r.h / 2.0);
         self.shadow(r, radius, s);
-        self.round(r, radius, Color::GLASS);
+        self.frost(r, radius, 0.7);
         self.edge(r, radius, s);
+    }
+
+    /// Dark glass: the blurred wallpaper shines through a dark layer that is `dark` strong.
+    fn frost(&mut self, r: Rect, radius: f32, dark: f32) {
+        use crate::ground::{H, W, now};
+        const GLASS: [f32; 3] = [15.0, 30.0, 34.0];
+        let Some(g) = now() else { return self.round(r, radius, Color(15, 30, 34, 1.0)) };
+        let radius = radius.min(r.w / 2.0).min(r.h / 2.0);
+        let (x0, y0, x1, y1) = self.bounds(r);
+        let (in0, in1) = ((r.x + radius.max(1.0)).ceil() as i32, (r.x + r.w - radius.max(1.0)).floor() as i32);
+        let place = |v: f32, from: f32, size: f32, n: usize| ((v + 0.5 - from) / size.max(1.0) * n as f32 - 0.5).clamp(0.0, n as f32 - 1.001);
+        let mut line = [[0.0f32; 3]; W];
+        for y in y0..y1 {
+            let v = place(y as f32, self.screen.y, self.screen.h, H);
+            let (j, f) = (v as usize, v.fract());
+            for (i, l) in line.iter_mut().enumerate() {
+                for k in 0..3 {
+                    let c = g[j * W + i][k] * (1.0 - f) + g[(j + 1) * W + i][k] * f;
+                    l[k] = c * (1.0 - dark) + GLASS[k] * dark;
+                }
+            }
+            let whole = y as f32 >= r.y + 1.0 && y as f32 + 1.0 <= r.y + r.h - 1.0;
+            for x in x0..x1 {
+                let cover = if whole && x >= in0 && x < in1 { 1.0 } else { (0.5 - distance(x as f32 + 0.5, y as f32 + 0.5, &r, radius)).clamp(0.0, 1.0) };
+                let u = place(x as f32, self.screen.x, self.screen.w, W);
+                let (i, f) = (u as usize, u.fract());
+                // neighbours round differently, so that no steps are seen in the soft colours
+                let grain = [0.1, 0.6, 0.85, 0.35][((x & 1) + (y & 1) * 2) as usize];
+                let c = [0, 1, 2].map(|k| (line[i][k] * (1.0 - f) + line[i + 1][k] * f + grain) as u8);
+                self.blend(x, y, Color(c[0], c[1], c[2], 1.0), cover);
+            }
+        }
     }
 
     fn edge(&mut self, r: Rect, radius: f32, s: f32) {
@@ -135,7 +178,8 @@ impl Canvas<'_> {
             for x in x0..x1 {
                 let d = distance(x as f32 + 0.5, y as f32 + 0.5, &r, radius);
                 if d > -line - 1.0 {
-                    self.blend(x, y, Color::EDGE, (0.5 - d).clamp(0.0, 1.0) * (d + line + 0.5).clamp(0.0, 1.0));
+                    // light falls from above
+                    self.blend(x, y, Color::EDGE.alpha(1.4 - (y as f32 - r.y) / r.h.max(1.0)), (0.5 - d).clamp(0.0, 1.0) * (d + line + 0.5).clamp(0.0, 1.0));
                 }
             }
         }
@@ -267,7 +311,7 @@ impl Image {
 pub struct Photo {
     pub w: i32,
     pub h: i32,
-    px: Vec<u8>,
+    pub px: Vec<u8>,
 }
 impl Photo {
     /// Reads PNG and JPEG. Damaged or giant files give nothing.
@@ -539,7 +583,7 @@ mod tests {
     #[test]
     fn drawing_outside_the_canvas_is_cut_off() {
         let mut px = vec![0u8; 40 * 20 * 4];
-        let mut cv = Canvas { px: &mut px, w: 40, h: 20, clip: Rect::new(0.0, 0.0, 1e4, 1e4), alpha: 1.0 };
+        let mut cv = Canvas { clip: Rect::new(0.0, 0.0, 1e4, 1e4), ..Canvas::new(&mut px, 40, 20, Rect::default()) };
         cv.glass(Rect::new(-30.0, -10.0, 200.0, 50.0), 16.0, 1.0);
         let mut i = Ink::new();
         i.text(&mut cv, "Outside", Weight::Semi, 30.0, -20.0, 18.0, Color::TEXT);

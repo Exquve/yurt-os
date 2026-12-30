@@ -2,7 +2,7 @@
 //! what can be clicked while it draws; between changes the window does nothing.
 use crate::{apps, config::Config, control, draw::{Canvas, Color, Image, Ink, Rect, Weight}, icons, lang::Lang, windows::{HasWindows, Window as Open, Windows}};
 use smithay_client_toolkit::{
-    compositor::{CompositorHandler, CompositorState, FrameCallbackData},
+    compositor::{Region, CompositorHandler, CompositorState, FrameCallbackData},
     delegate_registry,
     output::{OutputHandler, OutputState},
     reexports::{
@@ -16,7 +16,7 @@ use smithay_client_toolkit::{
         keyboard::{KeyEvent, KeyboardHandler, Modifiers, RawModifiers},
         pointer::{PointerEvent, PointerEventKind, PointerHandler, cursor_shape::CursorShapeManager},
     },
-    shell::{WaylandSurface, xdg::{XdgShell, window::{Window, WindowConfigure, WindowDecorations, WindowHandler}}},
+    shell::{WaylandSurface, xdg::{XdgShell, XdgSurface, window::{Window, WindowConfigure, WindowDecorations, WindowHandler}}},
     shm::{Shm, ShmHandler, slot::SlotPool},
 };
 pub use smithay_client_toolkit::seat::keyboard::Keysym;
@@ -273,6 +273,7 @@ impl<A: Clone + PartialEq> Ui<'_, '_, A> {
 
 struct Host<A: App> {
     registry: RegistryState,
+    compositor: CompositorState,
     seats: SeatState,
     outputs: OutputState,
     shm: Shm,
@@ -319,6 +320,7 @@ pub fn run<A: App>(make: impl FnOnce(&Wake, &Lang) -> A) -> Result<(), String> {
     let qh = queue.handle();
     let config = Config::load();
     let lang = Lang::load_apps(&config.language);
+    crate::ground::load(&config.wallpaper);
     let (compositor, shm, xdg) = (
         CompositorState::bind(&globals, &qh).map_err(|x| e(&x))?,
         Shm::bind(&globals, &qh).map_err(|x| e(&x))?,
@@ -336,6 +338,7 @@ pub fn run<A: App>(make: impl FnOnce(&Wake, &Lang) -> A) -> Result<(), String> {
     window.set_title(lang.t(app.title()));
     let mut s = Host {
         registry: RegistryState::new(&globals),
+        compositor,
         seats: SeatState::new(&globals, &qh),
         outputs: OutputState::new(&globals, &qh),
         pool: SlotPool::new(4096, &shm).map_err(|x| e(&x))?,
@@ -444,6 +447,10 @@ pub fn reload() {
 }
 
 impl<A: App> Host<A> {
+    /// Room for the shadow around the window, in the units of the desktop.
+    fn margin(&self) -> i32 {
+        if self.max { 0 } else { (36.0 * self.scale() / self.factor as f32) as i32 }
+    }
     fn screen(&self) -> (u32, u32) {
         let size = self.outputs.outputs().filter_map(|o| self.outputs.info(&o)?.logical_size).next().unwrap_or((1920, 1080));
         ((size.0 as f32 * 0.96) as u32, (size.1 as f32 * 0.86) as u32)
@@ -478,11 +485,22 @@ impl<A: App> Host<A> {
         self.dirty = false;
         let (w, h) = (self.size.0 as i32 * self.factor, self.size.1 as i32 * self.factor);
         let s = self.scale();
-        let Ok((buffer, px)) = self.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
+        let margin = self.margin();
+        let m = margin * self.factor;
+        let (bw, bh) = (w + 2 * m, h + 2 * m);
+        let Ok((buffer, px)) = self.pool.create_buffer(bw, bh, bw * 4, wl_shm::Format::Argb8888) else { return };
         px.fill(0);
         let all = Rect::new(0.0, 0.0, w as f32, h as f32);
-        let mut cv = Canvas { px, w, h, clip: all, alpha: 1.0 };
-        cv.pane(all, if self.max { 0.0 } else { 28.0 * s }, s);
+        let radius = if self.max { 0.0 } else { 28.0 * s };
+        if m > 0 {
+            Canvas::new(px, bw, bh, all).shadow(Rect::new(m as f32, m as f32, w as f32, h as f32), radius, s);
+        }
+        // no window knows where it is: the colours are those of the middle, where windows open
+        let full = self.outputs.outputs().filter_map(|o| self.outputs.info(&o)?.logical_size).next().unwrap_or((1920, 1080));
+        let (sw, sh) = ((full.0 * self.factor) as f32, (full.1 * self.factor) as f32);
+        let screen = Rect::new((w as f32 - sw) / 2.0, (h as f32 - sh) / 2.0, sw, sh);
+        let mut cv = Canvas { row: bw, ..Canvas::new(&mut px[((m * bw + m) * 4) as usize..], w, h, screen) };
+        cv.pane(all, radius, s);
         self.hits.clear();
         let mut ui = Ui {
             cv: &mut cv, ink: &mut self.ink, lang: &self.lang, windows: &self.windows, s, w: w as f32 / s, h: h as f32 / s,
@@ -495,7 +513,14 @@ impl<A: App> Host<A> {
             self.dirty = true;
         }
         let surface = self.window.wl_surface();
-        surface.damage_buffer(0, 0, w, h);
+        if let Ok(r) = Region::new(&self.compositor) {
+            // the shadow lets clicks through, but for a small edge to change the size with
+            let k = margin.min(6);
+            r.add(margin - k, margin - k, self.size.0 as i32 + 2 * k, self.size.1 as i32 + 2 * k);
+            surface.set_input_region(Some(r.wl_region()));
+        }
+        self.window.xdg_surface().set_window_geometry(margin, margin, self.size.0 as i32, self.size.1 as i32);
+        surface.damage_buffer(0, 0, bw, bh);
         surface.frame(qh, FrameCallbackData(surface.clone()));
         if buffer.attach_to(surface).is_ok() {
             self.waiting = true;
@@ -610,7 +635,8 @@ impl<A: App> WindowHandler for Host<A> {
 impl<A: App> PointerHandler for Host<A> {
     fn pointer_frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_pointer::WlPointer, events: &[PointerEvent]) {
         for e in events {
-            let at = (e.position.0 as f32 * self.factor as f32, e.position.1 as f32 * self.factor as f32);
+            let m = self.margin() as f32;
+            let at = ((e.position.0 as f32 - m) * self.factor as f32, (e.position.1 as f32 - m) * self.factor as f32);
             match e.kind {
                 PointerEventKind::Enter { serial } => {
                     self.serial = serial;

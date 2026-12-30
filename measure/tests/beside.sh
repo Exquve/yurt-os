@@ -13,7 +13,7 @@ one(){
   M=$T/m; cp --sparse=always "$I" "$T/usb.img"; truncate -s +1G "$T/usb.img"
   L=$(losetup -f --show -o $(($(sgdisk -i5 "$T/usb.img" | awk '/First sector/{print $3}')*512)) "$T/usb.img"); mount "$L" "$M" || return 1
   tar -C "$B/overlay" --owner=0 --group=0 --mode=u+w,go-w -c usr/lib/yurt | tar -C "$M" --no-overwrite-dir -x
-  C=$M/home/yurt/.config/labwc/autostart; sed -i '/Measuring memory/,$d' "$C"; echo 'beside-test >/tmp/test.log 2>&1 &' >> "$C"
+  C=$M/home/yurt/.config/labwc/autostart; sed -i '/USB system notes/,$d' "$C"; echo 'beside-test >/tmp/test.log 2>&1 &' >> "$C"
   echo '(first-test 2>&1 | logger -t first-test) &' >> "$M/usr/share/yurt/home/.config/labwc/autostart"
   cat > "$M/usr/local/bin/beside-test" <<'G'
 #!/bin/bash
@@ -69,8 +69,8 @@ G
   check "Yurt OS starts by itself" "$(is "$T/yurt.txt" start)" "/@ /@home 1 0"
   "${Q[@]}" -serial file:"$T/win.txt" -monitor unix:"$T/b.mon",server,nowait & P=$!
   # any key stops the clock of the menu, and the last entry stays the last one however often "down" is pressed
-  for ((i=0;i<20;i++)); do mon "$T/b.mon" "sendkey down"; done; mon "$T/b.mon" "screendump $T/last.ppm"; mon "$T/b.mon" "sendkey ret"
-  for ((i=0;i<30;i++)); do grep -aqs "windows started" "$T/win.txt" && break; sleep 1; done; kill $P 2>/dev/null
+  for ((i=0;i<20;i++)); do mon "$T/b.mon" "sendkey down"; done; mon "$T/b.mon" "screendump $T/last.ppm"
+  for ((i=0;i<30;i++)); do [ $((i % 6)) != 0 ] || mon "$T/b.mon" "sendkey ret"; grep -aqs "windows started" "$T/win.txt" && break; sleep 1; done; kill $P 2>/dev/null
   check "Windows starts from the menu" "$(grep -aqs "windows started" "$T/win.txt" && echo yes)" yes
   return $H
 }

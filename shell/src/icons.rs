@@ -57,6 +57,7 @@ pub fn own(id: &str) -> Option<(&'static str, crate::draw::Color)> {
         "yurt-store" => (PLUS, Color(74, 130, 118, 1.0)),
         "yurt-install" => (DOWNLOAD, Color(190, 112, 60, 1.0)),
         "yurt-settings" => (SLIDERS, Color(111, 130, 133, 1.0)),
+        "yurt-measure" => (CLOCK, Color(96, 116, 150, 1.0)),
         "yurt-tasks" => (ACTIVITY, Color(219, 106, 91, 1.0)),
         "foot" | "org.codeberg.dnkl.foot" => (TERMINAL, Color(52, 73, 79, 1.0)),
         _ => return None,

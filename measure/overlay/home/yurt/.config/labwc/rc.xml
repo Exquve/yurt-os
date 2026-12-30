@@ -1,6 +1,17 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <labwc_config>
-  <theme><cornerRadius>12</cornerRadius></theme>
+  <theme>
+    <name>Yurt</name>
+    <cornerRadius>16</cornerRadius>
+    <dropShadows>yes</dropShadows>
+    <titlebar><layout>:iconify,max,close</layout><showTitle>yes</showTitle></titlebar>
+    <font><name>Figtree</name><size>11</size><weight>normal</weight></font>
+  </theme>
+  <mouse>
+    <default/>
+    <!-- a right click on the desktop opens our menu; the middle button keeps the one in menu.xml -->
+    <context name="Root"><mousebind button="Right" action="Press"><action name="Execute" command="yurt-shell open menu"/></mousebind></context>
+  </mouse>
   <keyboard>
     <default/>
     <keybind key="Super_L" onRelease="yes"><action name="Execute" command="yurt-shell open menu"/></keybind>

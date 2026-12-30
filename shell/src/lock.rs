@@ -179,6 +179,7 @@ pub fn screen() -> Result<(), String> {
     let (globals, mut queue) = registry_queue_init::<Lock>(&conn).map_err(|e| e.to_string())?;
     let qh = queue.handle();
     let config = Config::load();
+    crate::ground::load(crate::config::WALLPAPER);
     let (login, name) = person();
     let mut s = Lock {
         registry: RegistryState::new(&globals),
@@ -283,23 +284,29 @@ fn landscape(px: &mut [u8], w: i32, h: i32, clock: impl FnOnce(&mut Canvas, f32)
     let (ox, oy) = ((w as f32 - 1920.0 * k) / 2.0, (h as f32 - 1080.0 * k) / 2.0);
     let mix = |a: [f32; 3], b: [f32; 3], t: f32| [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * t.clamp(0.0, 1.0));
     let (top, middle, low, glow, sun) = ([10., 26., 32.], [29., 70., 80.], [138., 106., 98.], [244., 178., 122.], [255., 227., 188.]);
-    let put = |p: &mut [u8], c: [f32; 3]| p.copy_from_slice(&[(c[2] + 0.5) as u8, (c[1] + 0.5) as u8, (c[0] + 0.5) as u8, 255]);
+    let put = |p: &mut [u8], c: [f32; 3], x: i32, y: i32| {
+        // neighbours round differently, so that no steps are seen in the soft colours
+        let g = [0.1, 0.6, 0.85, 0.35][((x & 1) + (y & 1) * 2) as usize];
+        p.copy_from_slice(&[(c[2] + g) as u8, (c[1] + g) as u8, (c[0] + g) as u8, 255]);
+    };
     for y in 0..h {
         let dy = (y as f32 + 0.5 - oy) / k;
         let t = dy / 1080.0;
         let sky = if t < 0.45 { mix(top, middle, t / 0.45) } else { mix(middle, low, (t - 0.45) / 0.17) };
         for x in 0..w {
             let dx = (x as f32 + 0.5 - ox) / k;
-            let far = ((dx - 1365.0) / 520.0).hypot((dy - 640.0) / 380.0);
+            let near = (1.0 - ((dx - 1365.0) / 660.0).hypot((dy - 650.0) / 480.0)).max(0.0);
+            let near = near * near * (3.0 - 2.0 * near);
             let disc = (75.0 - (dx - 1365.0).hypot(dy - 635.0)) * k + 0.5;
-            put(&mut px[((y * w + x) * 4) as usize..][..4], mix(mix(sky, glow, 1.0 - far), sun, disc));
+            put(&mut px[((y * w + x) * 4) as usize..][..4], mix(mix(sky, glow, near * 1.15), sun, disc), x, y);
         }
     }
-    let mut cv = Canvas { px, w, h, clip: Rect::new(0.0, 0.0, w as f32, h as f32), alpha: 1.0 };
+    let mut cv = Canvas::new(px, w, h, Rect::new(0.0, 0.0, w as f32, h as f32));
     clock(&mut cv, k);
-    for (cx, cy, rx, ry, c) in [
-        (1650.0, 1140.0, 950.0, 500.0, [106., 102., 100.]), (340.0, 1050.0, 950.0, 450.0, [53., 88., 91.]),
-        (1470.0, 1240.0, 1050.0, 450.0, [33., 68., 72.]), (450.0, 1270.0, 950.0, 400.0, [15.0f32, 38., 45.]),
+    // each hill is lit at its top and dark at its foot, `deep` further down
+    for (cx, cy, rx, ry, c, foot, deep) in [
+        (1650.0, 1140.0, 950.0, 500.0, [122., 114., 108.], [44., 74., 79.], 450.0), (340.0, 1050.0, 950.0, 450.0, [66., 108., 112.], [23., 50., 57.], 450.0),
+        (1470.0, 1240.0, 1050.0, 450.0, [40., 80., 85.], [12., 31., 37.], 300.0), (450.0, 1270.0, 950.0, 400.0, [21.0f32, 50., 58.], [8.0f32, 21., 25.], 220.0),
     ] {
         for x in 0..w {
             let dx = ((x as f32 + 0.5 - ox) / k - cx) / rx;
@@ -311,7 +318,8 @@ fn landscape(px: &mut [u8], w: i32, h: i32, clock: impl FnOnce(&mut Canvas, f32)
             for y in (edge.floor() as i32).clamp(0, h)..h {
                 let p = &mut cv.px[((y * w + x) * 4) as usize..][..4];
                 let old = [p[2] as f32, p[1] as f32, p[0] as f32];
-                put(p, mix(old, c, y as f32 + 1.0 - edge));
+                let down = ((y as f32 + 0.5 - oy) / k - (cy - ry)) / deep;
+                put(p, mix(old, mix(c, foot, down), y as f32 + 1.0 - edge), x, y);
             }
         }
     }
@@ -378,7 +386,7 @@ impl Lock {
             let s = (h as f32 / 1080.0).clamp(0.75, 2.0 * sc.factor as f32);
             let Ok((buffer, px)) = sc.pool.create_buffer(w, h, w * 4, wl_shm::Format::Xrgb8888) else { continue };
             px.copy_from_slice(&sc.back);
-            let mut cv = Canvas { px, w, h, clip: Rect::new(0.0, 0.0, w as f32, h as f32), alpha: 1.0 };
+            let mut cv = Canvas::new(px, w, h, Rect::new(0.0, 0.0, w as f32, h as f32));
             let ink = &mut self.ink;
             let p = self.pill.x.clamp(0.0, 1.2);
 
@@ -586,5 +594,18 @@ mod tests {
     fn a_wrong_password_stays_out() {
         assert!(!super::check("no-such-user-here", "x"));
         assert!(!super::check("root\0", ""));
+    }
+}
+
+#[cfg(test)]
+mod picture {
+    /// Paints the wallpaper file: PICTURE=file cargo test paint -- --ignored
+    #[test]
+    #[ignore]
+    fn paint() {
+        let mut m = tiny_skia::Pixmap::new(1920, 1080).unwrap();
+        super::landscape(m.data_mut(), 1920, 1080, |_, _| {});
+        m.data_mut().as_chunks_mut::<4>().0.iter_mut().for_each(|p| p.swap(0, 2));
+        std::fs::write(std::env::var("PICTURE").unwrap(), m.encode_png().unwrap()).unwrap();
     }
 }

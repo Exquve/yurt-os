@@ -1,0 +1,37 @@
+# Windows of other programs, in the colours of Yurt OS
+border.width: 1
+window.active.border.color: #2b3a3e
+window.inactive.border.color: #223034
+window.titlebar.padding.width: 10
+window.titlebar.padding.height: 7
+window.active.title.bg.color: #132428
+window.inactive.title.bg.color: #101e22
+window.active.label.text.color: #f3f1ec
+window.inactive.label.text.color: #8c9a9a
+window.label.text.justify: center
+window.button.width: 26
+window.button.height: 26
+window.button.spacing: 6
+window.button.hover.bg.color: #f3f1ec 18
+window.button.hover.bg.corner-radius: 13
+window.active.button.unpressed.image.color: #f3f1ec
+window.inactive.button.unpressed.image.color: #8c9a9a
+window.active.shadow.size: 40
+window.inactive.shadow.size: 26
+window.active.shadow.color: #00080a60
+window.inactive.shadow.color: #00080a40
+menu.border.width: 1
+menu.border.color: #2b3a3e
+menu.items.bg.color: #132428
+menu.items.text.color: #f3f1ec
+menu.items.active.bg.color: #2b3a3e
+menu.items.active.text.color: #f3f1ec
+menu.items.padding.x: 14
+menu.items.padding.y: 8
+menu.separator.color: #2b3a3e
+menu.title.bg.color: #132428
+menu.title.text.color: #b4c2c1
+osd.bg.color: #132428
+osd.border.color: #2b3a3e
+osd.border.width: 1
+osd.label.text.color: #f3f1ec

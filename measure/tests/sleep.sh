@@ -24,7 +24,7 @@ app child "sleep 9999"; sed -i 's|^Exec=foot|Exec=/opt/child/child|' "$T/m/usr/s
 app parent "/opt/child/child --app-id=child sleep 9999"
 C=$T/m/home/yurt/.config; mkdir -p "$C/yurt"; echo 'awake = keep' > "$C/yurt/shell.conf"
 sed -i "s|</labwc_config>|<windowRules>$(for a in quiet-one busy loud keep writes mover parent; do echo -n "<windowRule identifier=\"$a\"><action name=\"Iconify\"/></windowRule>"; done)</windowRules></labwc_config>|" "$C/labwc/rc.xml"
-sed -i '/Measuring memory/,$d' "$C/labwc/autostart"
+sed -i '/USB system notes/,$d' "$C/labwc/autostart"
 # the desktop must run once, without a restart; if it ends early, say why
 mv "$T/m/usr/local/bin/yurt-desktop" "$T/m/usr/local/bin/yurt-desktop.real"
 cat > "$T/m/usr/local/bin/yurt-desktop" <<'G'

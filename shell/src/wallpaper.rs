@@ -1,14 +1,13 @@
 //! Starts swaybg with the picture or colour from the settings. One program shows it until the next change.
-use crate::config::{Config, WALLPAPER};
+use crate::config::{Config, WALLPAPER, colour};
 use std::{os::unix::process::CommandExt, process::Command};
 
 /// Never returns when it works: this process becomes the wallpaper.
 pub fn show() -> Result<(), String> {
     let w = Config::load().wallpaper;
-    let colour = w.len() == 7 && w.starts_with('#') && w[1..].chars().all(|c| c.is_ascii_hexdigit());
     let old = running();
     let mut c = Command::new("swaybg");
-    if colour {
+    if colour(&w).is_some() {
         c.args(["-c", &w]);
     } else {
         c.args(["-i", if std::path::Path::new(&w).is_file() { &w } else { WALLPAPER }, "-m", "fill"]);

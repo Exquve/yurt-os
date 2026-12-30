@@ -158,6 +158,7 @@ pub fn run() -> Result<(), String> {
     socket.set_nonblocking(true).map_err(|e| e.to_string())?;
 
     let config = Config::load();
+    crate::ground::load(&config.wallpaper);
     let now = Instant::now();
     let mut s = Shell {
         registry: RegistryState::new(&globals),
@@ -466,6 +467,9 @@ impl Shell {
             self.lang = Lang::load(&new.language);
         }
         let pins = new.pins != self.config.pins || new.language != self.config.language;
+        if new.wallpaper != self.config.wallpaper {
+            crate::ground::load(&new.wallpaper);
+        }
         self.config = new;
         if pins {
             self.items.clear();
@@ -661,6 +665,12 @@ impl Shell {
 
     // ---- drawing ----
 
+    /// The screen as seen from the bar's surface, which is `h` high and lies at the bottom.
+    fn screen(&self, h: f32) -> Rect {
+        let high = (self.output_height * self.factor) as f32;
+        Rect::new(0.0, h - high, (self.width as i32 * self.factor) as f32, high)
+    }
+
     fn draw(&mut self, qh: &QueueHandle<Self>, now: Instant) {
         let s = self.scale();
         let (w, h) = ((self.width as i32) * self.factor, self.surface_height() as i32 * self.factor);
@@ -694,7 +704,7 @@ impl Shell {
         let Some(mut pool) = self.pool.take() else { return };
         if let Ok((buffer, px)) = pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) {
             px.fill(0);
-            let mut cv = Canvas { px, w, h, clip: Rect::new(0.0, 0.0, w as f32, h as f32), alpha: 1.0 };
+            let mut cv = Canvas::new(px, w, h, self.screen(h as f32));
             let parts = self.paint(&mut cv, s);
             if let Some(l) = &self.layer {
                 let surface = l.wl_surface();

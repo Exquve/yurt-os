@@ -5,12 +5,12 @@ set -euo pipefail
 B=$(cd "$(dirname "$0")" && pwd); S=$(realpath "$1"); OUT=$(realpath -m "$2"); mkdir -p "$OUT"; T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 V=${VERSION:-0.1.$(git -C "$B" rev-list --count HEAD)}
 LIVE="usr/lib/yurt/yurt-install usr/local/bin/yurt-grow usr/local/bin/yurt-measure usr/local/bin/yurt-menu usr/share/yurt/sound.wav etc/systemd/system/yurt-grow.service"
-ETC="etc/pam.d/yurt-lock etc/systemd/journald.conf.d/yurt.conf etc/systemd/resolved.conf.d/yurt.conf etc/systemd/network/yurt.network etc/tmpfiles.d/yurt-zswap.conf etc/initramfs-tools/conf.d/yurt"
+ETC="etc/pam.d/yurt-lock etc/fonts/conf.d/45-yurt.conf etc/systemd/journald.conf.d/yurt.conf etc/systemd/resolved.conf.d/yurt.conf etc/systemd/network/yurt.network etc/tmpfiles.d/yurt-zswap.conf etc/initramfs-tools/conf.d/yurt"
 D=$T/desktop L=$T/live; mkdir -p "$D/DEBIAN" "$L/DEBIAN"
 cp -r "$B/overlay/usr" "$D/"; for f in $ETC; do install -Dm644 "$B/overlay/$f" "$D/$f"; done
 for f in $LIVE; do mkdir -p "$L/$(dirname "$f")"; cp -p "$B/overlay/$f" "$L/$f"; rm -f "$D/$f"; done
 install -Dm755 "$S" "$D/usr/bin/yurt-shell"; install -Dm644 -t "$D/usr/share/yurt/lang" "$B"/../shell/lang/*.conf; install -Dm644 -t "$D/usr/share/applications" "$B"/../shell/apps/*.desktop
-install -Dm644 -t "$L/usr/share/applications" "$D/usr/share/applications/yurt-install.desktop"; rm "$D/usr/share/applications/yurt-install.desktop"
+install -Dm644 -t "$L/usr/share/applications" "$D"/usr/share/applications/yurt-{install,measure}.desktop; rm "$D"/usr/share/applications/yurt-{install,measure}.desktop
 # what a person gets on an installed system: the same settings, without the measurement, and locked at the start
 cp -r "$B/overlay/home/yurt" "$D/usr/share/yurt/home"
 { echo 'touch "$XDG_RUNTIME_DIR/desktop-started"'; echo 'yurt-shell lock >/dev/null 2>&1 &'; sed -n '2,4p' "$B/overlay/home/yurt/.config/labwc/autostart"; } > "$D/usr/share/yurt/home/.config/labwc/autostart"

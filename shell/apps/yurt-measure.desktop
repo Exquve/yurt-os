@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Measurement
+Name[tr]=Ölçüm
+Comment=Measures the memory and tries Wi-Fi, sound and video
+Comment[tr]=Belleği ölçer; Wi-Fi, ses ve videoyu dener
+Exec=foot -m -T Measurement -e yurt-menu
+Icon=yurt-measure
+Categories=System;

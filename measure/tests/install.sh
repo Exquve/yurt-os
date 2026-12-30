@@ -20,7 +20,7 @@ if [ -z "${START:-}" ]; then
   printf '#!/bin/sh\nrm -f /initrd.img\n' > "$T/pkg2/DEBIAN/postinst"; chmod 755 "$T/pkg2/DEBIAN/postinst"
   mkdir -p "$M/srv/repo"; dpkg-deb -b "$T/pkg1" "$M/srv/repo/1.deb" > /dev/null; dpkg-deb -b "$T/pkg2" "$M/srv/repo/2.deb" > /dev/null; chroot "$M" dpkg -i /srv/repo/1.deb > /dev/null
   (cd "$M/srv/repo" && dpkg-scanpackages . 2>/dev/null > Packages); rm -f "$M/etc/apt/sources.list" "$M/etc/apt/sources.list.d/yurt.sources"; echo 'deb [trusted=yes] file:/srv/repo ./' > "$M/etc/apt/sources.list.d/test.list"
-  C=$M/home/yurt/.config/labwc/autostart; sed -i '/Measuring memory/,$d' "$C"; echo 'install-test >/tmp/test.log 2>&1 &' >> "$C"
+  C=$M/home/yurt/.config/labwc/autostart; sed -i '/USB system notes/,$d' "$C"; echo 'install-test >/tmp/test.log 2>&1 &' >> "$C"
   echo '(first-test 2>&1 | logger -t first-test) &' >> "$M/usr/share/yurt/home/.config/labwc/autostart"
   cat > "$M/usr/local/bin/install-test" <<'G'
 #!/bin/bash

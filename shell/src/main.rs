@@ -8,6 +8,7 @@ mod control;
 mod controllers;
 mod draw;
 mod files;
+mod ground;
 mod icons;
 mod install;
 mod lang;

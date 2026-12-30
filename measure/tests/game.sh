@@ -14,7 +14,7 @@ P=${http_proxy:-${HTTP_PROXY:-}}; [ -z "$P" ] || echo "Acquire::http::Proxy \"$(
 printf '[Match]\nName=en*\n[Network]\nDHCP=yes\n' > "$M/etc/systemd/network/99-test.network"
 app(){ printf '[Desktop Entry]\nType=Application\nName=%s\nExec=foot --app-id=%s %s\n%s\n' "$1" "$1" "$2" "${3:-}" > "$M/usr/share/applications/$1.desktop"; }
 app other "sleep 9999"; app racer "--fullscreen sleep 9999" "Categories=Game;"; app film "--fullscreen sleep 9999" "Categories=AudioVideo;"
-C=$M/home/yurt/.config; sed -i '/Measuring memory/,$d' "$C/labwc/autostart"; echo 'sleep-test >/tmp/test.log 2>&1 &' >> "$C/labwc/autostart"; chown -R 1000:1000 "$C"
+C=$M/home/yurt/.config; sed -i '/USB system notes/,$d' "$C/labwc/autostart"; echo 'sleep-test >/tmp/test.log 2>&1 &' >> "$C/labwc/autostart"; chown -R 1000:1000 "$C"
 cat > "$M/usr/local/bin/sleep-test" <<'G'
 #!/bin/bash
 O=/yurt/game.txt; A=/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice; say(){ echo "$@" >> $O; sync; }
