@@ -2,6 +2,10 @@
 Type=Application
 Name=Settings
 Name[tr]=Ayarlar
+Name[de]=Einstellungen
+Name[es]=Ajustes
+Name[fr]=Réglages
+Name[it]=Impostazioni
 Comment=How the desktop looks and works
 Exec=yurt-shell settings
 Icon=yurt-settings

@@ -1,0 +1,7 @@
+[Unit]
+Description=Give unused memory back
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/yurt/yurt-tidy
+Nice=19

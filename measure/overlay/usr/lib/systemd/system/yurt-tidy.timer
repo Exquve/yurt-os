@@ -1,0 +1,7 @@
+[Unit]
+Description=Give unused memory back while the computer rests
+
+[Timer]
+OnBootSec=4min
+OnUnitInactiveSec=10min
+AccuracySec=1min

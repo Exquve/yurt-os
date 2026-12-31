@@ -2,6 +2,10 @@
 Type=Application
 Name=Get apps
 Name[tr]=Uygulama ekle
+Name[de]=Apps holen
+Name[es]=Obtener apps
+Name[fr]=Obtenir des apps
+Name[it]=Ottieni app
 Comment=Add and remove programs
 Exec=yurt-shell store
 Icon=yurt-store

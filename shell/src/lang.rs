@@ -234,6 +234,17 @@ mod tests {
         assert!(missing.is_empty(), "{missing:?}");
     }
     #[test]
+    fn every_pack_is_whole() {
+        let keys = |t: &str| crate::config::pairs(t).map(|p| p.0.to_string()).collect::<std::collections::BTreeSet<_>>();
+        for code in ["de", "es", "fr", "it"] {
+            for (file, turkish) in [(format!("{code}.conf"), include_str!("../lang/tr.conf")), (format!("{code}-apps.conf"), include_str!("../lang/tr-apps.conf"))] {
+                let t = std::fs::read_to_string(format!("{}/lang/{file}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+                assert_eq!(keys(turkish).symmetric_difference(&keys(&t)).collect::<Vec<_>>(), Vec::<&String>::new(), "{file}");
+                assert!(crate::config::pairs(&t).all(|(k, v)| !v.is_empty() && (file.len() < 8 || k.contains("{n}") == v.contains("{n}"))), "{file}");
+            }
+        }
+    }
+    #[test]
     fn sizes() {
         let l = Lang::english();
         assert_eq!([0, 999, 1500, 2_202_009, 1_610_612_736].map(|n| l.size(n)), ["0 B", "999 B", "1 KB", "2.1 MB", "1.5 GB"]);

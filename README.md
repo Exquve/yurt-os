@@ -10,7 +10,7 @@ A light desktop operating system for old and new PCs, based on Debian 13. Nothin
 - Smooth on a 2011 Core i5 with 4 GB of RAM and a hard disk; clean enough for gaming on a new PC.
 - Our own desktop shell, written in Rust, using at most 25 MB.
 - Optional features are modules. A module you have not installed uses no disk space and no memory.
-- English by default. Turkish is the first additional language, chosen during installation.
+- English by default. German, Spanish, French, Italian and Turkish are language packs, chosen during installation; corrections from native speakers are welcome.
 
 The full plan is in [docs/design.md](docs/design.md).
 
@@ -37,7 +37,9 @@ It also contains the apps every desktop needs:
 
 Videos and music open in [mpv](https://mpv.io). When an app wants to show your screen to others, a window asks which screen, or refuses.
 
-An app whose windows are all minimised sleeps after a minute: it uses no CPU, and its memory is compressed when RAM is short. An app that plays sound, uses the network or the disk, works, or holds copied text stays awake. So do terminals. A sleeping app cannot show notifications; choose the apps that must stay awake in Settings > Apps.
+Memory use falls while the computer rests: every ten minutes, helpers that no open app needs end, and memory that was not touched for long is compressed.
+
+An app whose windows are all minimised sleeps after a minute: it uses no CPU, and its memory is compressed. An app that plays sound, uses the network or the disk, works, or holds copied text stays awake. So do terminals. A sleeping app cannot show notifications; choose the apps that must stay awake in Settings > Apps.
 
 What nobody has tried on real hardware yet is listed in [docs/untested.md](docs/untested.md).
 
@@ -95,7 +97,7 @@ Settings are in `~/.config/yurt/shell.conf`, one `key = value` per line:
 |---|---|
 | `style` | `joined` (default), `separate`, `single` |
 | `motion` | `full` (default), `reduced` |
-| `language` | `en` (default), `tr` |
+| `language` | `en` (default), `de`, `es`, `fr`, `it`, `tr` |
 | `size` | `small`, `normal` (default), `large` |
 | `wallpaper` | path of a PNG or JPEG picture, or a colour such as `#1f3f4a` |
 | `notifications` | `on` (default), `silent` |
@@ -141,6 +143,7 @@ measure/tests/measure.sh                              # measurement program, fak
 measure/tests/menu.sh                                 # desktop start and menu
 sudo measure/tests/boot.sh out/yurt-os.img bios       # boots in QEMU; also: uefi
 sudo measure/tests/sleep.sh out/yurt-os.img           # minimised apps sleep, busy ones do not
+sudo measure/tests/tidy.sh out/yurt-os.img            # memory goes back while the computer rests
 sudo measure/tests/modules.sh BUILD/root              # adds and removes every module in a copy of the system
 sudo measure/tests/install.sh out/yurt-os.img         # installs to an empty disk, starts it with BIOS and UEFI, goes back after a broken update; LOCK=1 with a locked disk
 sudo measure/tests/beside.sh out/yurt-os.img          # installs beside a pretend Windows and starts both, with BIOS and UEFI; also LOCK=1

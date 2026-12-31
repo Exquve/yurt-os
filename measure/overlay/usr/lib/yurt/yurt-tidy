@@ -1,0 +1,43 @@
+#!/bin/bash
+# Gives memory back while the computer rests: helpers that nobody needs end, and what has not been touched
+# for long is compressed. Everything here comes back by itself when it is needed. Run by yurt-tidy.timer.
+set -u
+C=/sys/fs/cgroup
+# a busy computer is left alone, unless asked with "now"
+p=$(sed -n 's/^some.*avg60=\([0-9]*\).*/\1/p' /proc/pressure/cpu 2>/dev/null); [ "${1:-}" = now ] || [ "${p:-0}" -lt 10 ] || exit 0
+
+# $1 group, $2 how many hundredths of its memory go into the compressed store at least. What the kernel
+# already knows to be resting goes too; it takes the longest untouched first.
+squeeze(){
+  local n; [ -w "$1/memory.reclaim" ] || return 0
+  n=$(awk -v p="$2" '$1=="anon"{a=int($2*p/100)}$1=="inactive_anon"{i=int($2*.6)}END{print (a>i)?a:i}' "$1/memory.stat")
+  [ "${n:-0}" -lt 1048576 ] || echo "$n swappiness=200" > "$1/memory.reclaim" 2>/dev/null || true
+}
+
+files=no
+for u in "$C"/user.slice/user-*.slice/user@*.service; do
+  [ -d "$u" ] || continue
+  id=${u##*user@}; id=${id%.service}; apps=0
+  for a in "$u"/app.slice/app-*.scope; do
+    [ -d "$a" ] || continue
+    case ${a##*/} in
+      app-yurt-yurt*files*) files=yes;; # it may show a USB drive
+      app-yurt-yurt*phone*) apps=1;;    # the phone's sound may play
+      app-yurt-yurt*) ;;                # our own windows need none of the helpers
+      app-yurt-foot-*) [ "$(wc -l < "$a/cgroup.procs")" -le 2 ] || apps=1;; # a program may run in the terminal
+      *) apps=1;;
+    esac
+    # a sleeping app is not used: all of it goes
+    [ "$(cat "$a/cgroup.freeze")" != 1 ] || squeeze "$a" 95
+  done
+  # these serve other programs, and start again when one asks
+  [ $apps = 1 ] || runuser -u "$(id -nu "$id")" -- env XDG_RUNTIME_DIR="/run/user/$id" systemctl --user --quiet stop \
+    xdg-desktop-portal.service xdg-desktop-portal-wlr.service xdg-document-portal.service xdg-permission-store.service at-spi-dbus-bus.service pipewire-pulse.service 2>/dev/null
+  # the phone's helper can be left behind if its window did not end well
+  [ $apps = 1 ] || pkill -u "$id" -x adb
+  squeeze "$u/session.slice" 15; squeeze "$u/init.scope" 15
+done
+for g in "$C"/user.slice/user-*.slice/session-*.scope "$C"/system.slice "$C"/init.scope; do squeeze "$g" 15; done
+[ $files = yes ] || findmnt -rno TARGET | grep -qE '^/(run/)?media/' || systemctl --quiet stop udisks2.service
+systemctl --quiet stop polkit.service
+exit 0

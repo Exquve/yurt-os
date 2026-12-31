@@ -136,7 +136,7 @@ pub fn languages() -> Vec<(String, String)> {
             languages.push((code.into(), name));
         }
     }
-    languages.sort();
+    languages[1..].sort_by(|a, b| a.1.cmp(&b.1));
     languages
 }
 
@@ -689,10 +689,8 @@ impl App for Settings {
                 ui.text(l.t("Apps that are already open change when you open them again"), Weight::Regular, 14.0, x, y + 16.0, Color::SOFT);
                 y += 52.0;
                 let (mid, next) = line(ui, y, l.t("Keyboard"), l.t("Alt+Shift changes to the other one"), 340.0);
-                let all: Vec<(&str, Act)> = config::KEYBOARDS.iter().map(|k| (k.0, Act::Keyboard(k.1))).collect();
-                let on = config::KEYBOARDS.iter().position(|k| self.keyboard.split(',').next() == Some(k.1)).unwrap_or(0);
-                ui.choice(&all, on, right, mid);
-                y = next;
+                ui.keyboards(&self.keyboard, Act::Keyboard, right, mid);
+                y = next + 48.0;
             }
             Page::Time => {
                 let n = system::now();

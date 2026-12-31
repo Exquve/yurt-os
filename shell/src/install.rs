@@ -130,8 +130,8 @@ impl Install {
             step: Step::Language, languages: crate::settings::languages(), language, keyboard: config::keyboard(), zones: crate::settings::zones(), zone: String::new(), texts: Default::default(), at: 0,
             disks: None, disk: None, erase: false, keep: None, show: false, lock: false, why: String::new(), news: channel(),
         };
-        if s.language == "tr" {
-            s.zone = "Europe/Istanbul".into();
+        if let Some((_, zone)) = config::usual(&s.language) {
+            s.zone = zone.into();
         }
         s.texts[4] = "yurt".into();
         s.look(wake);
@@ -301,28 +301,28 @@ impl App for Install {
         match self.step {
             Step::Language => {
                 head(ui, l.t("Choose your language"), l.t("You can change it later in Settings"));
-                for (i, (code, name)) in self.languages.iter().take(5).enumerate() {
+                // two columns, so that more languages find room
+                let wide = (right - x - 12.0) / 2.0;
+                for (i, (code, name)) in self.languages.iter().take(10).enumerate() {
                     let on = *code == self.language;
-                    let r = Rect::new(x, 180.0 + i as f32 * 76.0, right - x, 66.0);
+                    let r = Rect::new(x + (i % 2) as f32 * (wide + 12.0), 180.0 + (i / 2) as f32 * 78.0, wide, 66.0);
                     let over = ui.hit(r, Act::Language(code.clone()));
                     ui.round(r, 22.0, if on { Color::ACCENT } else if over { Color::TEXT.alpha(0.16) } else { CARD });
                     ui.text(name, Weight::Semi, 17.0, r.x + 22.0, r.y + 22.0, if on { DARK } else { Color::TEXT });
                     ui.text(l.t(if code == "en" { "Main language" } else { "Language pack" }), Weight::Regular, 14.0, r.x + 22.0, r.y + 46.0, if on { DARK } else { Color::SOFT });
                     if on {
-                        ui.icon(icons::CHECK, 20.0, right - 44.0, r.y + 23.0, DARK);
+                        ui.icon(icons::CHECK, 20.0, r.x + r.w - 44.0, r.y + 23.0, DARK);
                     }
                 }
             }
             Step::Place => {
                 head(ui, l.t("Keyboard and time zone"), l.t("You can change these later in Settings"));
                 ui.text(l.t("Keyboard"), Weight::Semi, 18.0, x, 204.0, Color::TEXT);
-                let all: Vec<(&str, Act)> = config::KEYBOARDS.iter().map(|k| (k.0, Act::Keyboard(k.1))).collect();
-                let on = config::KEYBOARDS.iter().position(|k| self.keyboard.split(',').next() == Some(k.1)).unwrap_or(0);
-                ui.choice(&all, on, right, 204.0);
-                ui.text(l.t("Time zone"), Weight::Semi, 18.0, x, 264.0, Color::TEXT);
-                ui.field(Rect::new(x, 290.0, right - x, 46.0), Some(icons::SEARCH), &self.texts[0], l.t("Search a city"));
+                ui.keyboards(&self.keyboard, Act::Keyboard, right, 204.0);
+                ui.text(l.t("Time zone"), Weight::Semi, 18.0, x, 308.0, Color::TEXT);
+                ui.field(Rect::new(x, 334.0, right - x, 46.0), Some(icons::SEARCH), &self.texts[0], l.t("Search a city"));
                 for (i, z) in self.found().into_iter().enumerate() {
-                    let r = Rect::new(x, 348.0 + i as f32 * 48.0, right - x, 42.0);
+                    let r = Rect::new(x, 392.0 + i as f32 * 48.0, right - x, 42.0);
                     let over = ui.hit(r, Act::Zone(z.clone()));
                     ui.round(r, 16.0, if over { Color::TEXT.alpha(0.14) } else { CARD });
                     let (area, city) = z.rsplit_once('/').unwrap_or(("", z));
@@ -499,11 +499,12 @@ impl App for Install {
                     crate::window::reload();
                 }
                 cx.speak = Some(c.clone());
-                if c == "tr" && !self.keyboard.starts_with("tr") {
-                    self.act(Act::Keyboard("tr"), cx);
-                }
-                if c == "tr" && self.zone.is_empty() {
-                    self.zone = "Europe/Istanbul".into();
+                // both can still be changed on the next page
+                if let Some((keyboard, zone)) = config::usual(&c) {
+                    if !self.keyboard.starts_with(keyboard) {
+                        self.act(Act::Keyboard(keyboard), cx);
+                    }
+                    self.zone = zone.into();
                 }
             }
             Act::Keyboard(k) => {

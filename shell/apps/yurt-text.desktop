@@ -2,6 +2,10 @@
 Type=Application
 Name=Text
 Name[tr]=Metin
+Name[de]=Text
+Name[es]=Texto
+Name[fr]=Texte
+Name[it]=Testo
 Comment=Write and change texts
 Exec=yurt-shell text %f
 Icon=yurt-text

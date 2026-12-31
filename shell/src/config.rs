@@ -140,7 +140,25 @@ fn with(text: &str, key: &str, value: &str) -> String {
 
 /// Changes one setting in the file. A crash in between leaves the old file.
 /// Keyboards by name, as the window manager calls them.
-pub const KEYBOARDS: [(&str, &str); 3] = [("English (US)", "us"), ("Türkçe Q", "tr"), ("Türkçe F", "tr(f)")];
+pub const KEYBOARDS: [(&str, &str); 7] = [("English (US)", "us"), ("Türkçe Q", "tr"), ("Türkçe F", "tr(f)"), ("Deutsch", "de"), ("Español", "es"), ("Français", "fr"), ("Italiano", "it")];
+
+/// What usually goes with a language: its keyboard and time zone. English is spoken in too many places to guess.
+pub fn usual(language: &str) -> Option<(&'static str, &'static str)> {
+    Some(match language {
+        "tr" => ("tr", "Europe/Istanbul"),
+        "de" => ("de", "Europe/Berlin"),
+        "es" => ("es", "Europe/Madrid"),
+        "fr" => ("fr", "Europe/Paris"),
+        "it" => ("it", "Europe/Rome"),
+        _ => return None,
+    })
+}
+
+/// The new first layout, and the English one or the one used before as the second.
+fn layouts(first: &str, old: &str) -> String {
+    let second = if first != "us" { "us" } else { old.split(',').find(|l| *l != "us" && !l.is_empty()).unwrap_or("tr") };
+    format!("{first},{second}")
+}
 
 fn keyboard_file() -> Option<std::path::PathBuf> {
     Some(std::path::Path::new(&std::env::var_os("HOME")?).join(".config/labwc/environment"))
@@ -155,7 +173,7 @@ pub fn keyboard() -> String {
 /// Makes this layout the first; Alt+Shift changes to the second. Works at once.
 pub fn set_keyboard(first: &str) -> std::io::Result<()> {
     let f = keyboard_file().ok_or(std::io::ErrorKind::NotFound)?;
-    let line = format!("XKB_DEFAULT_LAYOUT={first},{}", if first == "us" { "tr" } else { "us" });
+    let line = format!("XKB_DEFAULT_LAYOUT={}", layouts(first, &keyboard()));
     let old = std::fs::read_to_string(&f)?;
     let new: Vec<&str> = old.lines().filter(|l| !l.starts_with("XKB_DEFAULT_LAYOUT=")).chain([line.as_str()]).collect();
     std::fs::write(&f, new.join("\n") + "\n")?;
@@ -176,6 +194,11 @@ pub fn save(key: &str, value: &str) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn keyboard_layouts() {
+        assert_eq!((layouts("de", "us,tr").as_str(), layouts("us", "de,us").as_str(), layouts("us", "us,fr").as_str(), layouts("us", "").as_str()), ("de,us", "us,de", "us,fr", "us,tr"));
+    }
+
     #[test]
     fn one_value_changes() {
         assert_eq!(with("# note\nstyle = single\nx = 1\n", "style", "joined"), "# note\nx = 1\nstyle = joined\n");

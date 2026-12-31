@@ -243,16 +243,18 @@ impl Store {
         }
     }
     /// "Add" or "Open", ending at `right`.
-    fn pill(&self, ui: &mut Ui<Act>, m: &Module, right: f32, mid: f32) {
+    /// The small button at the right of a card. Returns how wide it is.
+    fn pill(&self, ui: &mut Ui<Act>, m: &Module, right: f32, mid: f32) -> f32 {
         let l = ui.lang;
         if let Some(n) = self.progress(m) {
             let r = Rect::new(right - 64.0, mid - 2.0, 64.0, 4.0);
             ui.round(r, 2.0, Color::PALE);
-            return ui.round(Rect { w: 0.64 * n as f32, ..r }, 2.0, Color::ACCENT);
+            ui.round(Rect { w: 0.64 * n as f32, ..r }, 2.0, Color::ACCENT);
+            return r.w;
         }
         let (t, a) = match () {
             _ if m.here && m.opens.is_some() => ("Open", Act::Start(m.id.clone())),
-            _ if m.here => return,
+            _ if m.here => return 0.0,
             // how large it is stands on its page
             _ if m.flathub.is_some() || self.working() => ("Add", Act::Open(m.id.clone())),
             _ => ("Add", Act::Change(m.id.clone(), true)),
@@ -262,6 +264,7 @@ impl Store {
         let over = ui.hit(r, a);
         ui.round(r, 16.0, Color::TEXT.alpha(if over { 0.24 } else { 0.13 }));
         ui.centre(l.t(t), Weight::Semi, 14.0, r, if m.here { Color::TEXT } else { Color::ACCENT });
+        w
     }
 
     fn card(&mut self, ui: &mut Ui<Act>, m: &Module, r: Rect) {
@@ -269,8 +272,8 @@ impl Store {
         let over = ui.hit(r, Act::Open(m.id.clone()));
         ui.round(r, 22.0, if over { Color::TEXT.alpha(0.13) } else { CARD });
         self.logo(ui, m, Rect::new(r.x + 14.0, r.y + 14.0, 56.0, 56.0));
-        self.pill(ui, m, r.x + r.w - 14.0, r.y + r.h / 2.0);
-        let room = r.w - 84.0 - 92.0;
+        let pill = self.pill(ui, m, r.x + r.w - 14.0, r.y + r.h / 2.0);
+        let room = r.w - 84.0 - 24.0 - pill;
         let name = ui.fit(l.t(&m.name), Weight::Semi, 16.0, room);
         let mut about = ui.lines(&self.about(l, m), 13.5, room);
         if about.len() > 2 {

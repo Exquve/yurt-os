@@ -18,6 +18,8 @@ If you do, please open an issue and tell what happened, whether it worked or not
 | Phone module: iPhone | Adding, removing | Every real iPhone and iPad |
 | Flathub apps | Adding and removing one app in a container | Large apps, their updates |
 | Showing the screen to others | The question window | A real video call |
+| German, Spanish, French and Italian | Every text is there and fits | Reading by native speakers |
+| Giving memory back over hours | One round in a virtual computer | Several hours on a real computer |
 | Lock before sleep | Nothing | Everything |
 | Game mode | One light game on an old Intel laptop | Heavy games, Steam |
 | Screens above Full HD, several screens | Virtual screens | Real ones |

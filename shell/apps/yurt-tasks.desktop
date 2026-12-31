@@ -2,6 +2,10 @@
 Type=Application
 Name=Tasks
 Name[tr]=Görevler
+Name[de]=Aufgaben
+Name[es]=Tareas
+Name[fr]=Tâches
+Name[it]=Attività
 Comment=What is running, and closing it
 Exec=yurt-shell tasks
 Icon=yurt-tasks

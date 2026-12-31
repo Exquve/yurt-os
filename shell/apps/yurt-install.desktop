@@ -2,6 +2,10 @@
 Type=Application
 Name=Install Yurt OS
 Name[tr]=Yurt OS'u kur
+Name[de]=Yurt OS installieren
+Name[es]=Instalar Yurt OS
+Name[fr]=Installer Yurt OS
+Name[it]=Installa Yurt OS
 Comment=Put the system on this computer's disk
 Exec=yurt-shell install
 Icon=yurt-install

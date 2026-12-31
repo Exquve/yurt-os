@@ -65,7 +65,7 @@ pub fn parse(id: &str, text: &str, lang: &str) -> Option<App> {
     (!exec.is_empty()).then(|| App {
         id: id.into(),
         // "Foot" and "mpv" tell nobody what they are
-        name: if matches!(id, "foot" | "org.codeberg.dnkl.foot") { "Terminal" } else if id == "mpv" { if lang == "tr" { "Oynatıcı" } else { "Player" } } else { get(&format!("Name[{lang}]")).or(get("Name")).unwrap_or(id) }.into(),
+        name: if matches!(id, "foot" | "org.codeberg.dnkl.foot") { "Terminal" } else if id == "mpv" { match lang { "tr" => "Oynatıcı", "es" => "Reproductor", "fr" => "Lecteur", "it" => "Lettore", _ => "Player" } } else { get(&format!("Name[{lang}]")).or(get("Name")).unwrap_or(id) }.into(),
         exec,
         icon: get("Icon").unwrap_or(id).into(),
         terminal: get("Terminal") == Some("true") || get("Categories").is_some_and(|c| c.split(';').any(|c| c == "TerminalEmulator")),

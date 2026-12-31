@@ -2,6 +2,10 @@
 Type=Application
 Name=Files
 Name[tr]=Dosyalar
+Name[de]=Dateien
+Name[es]=Archivos
+Name[fr]=Fichiers
+Name[it]=File
 Comment=Folders, pictures and USB drives
 Exec=yurt-shell files %f
 Icon=yurt-files

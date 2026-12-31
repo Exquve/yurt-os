@@ -2,6 +2,10 @@
 Type=Application
 Name=Viewer
 Name[tr]=Görüntüleyici
+Name[de]=Betrachter
+Name[es]=Visor
+Name[fr]=Visionneuse
+Name[it]=Visore
 Comment=Pictures and PDF files
 Exec=yurt-shell view %f
 Icon=yurt-view

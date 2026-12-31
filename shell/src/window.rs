@@ -279,6 +279,14 @@ impl<A: Clone + PartialEq> Ui<'_, '_, A> {
         }
         full
     }
+    /// The keyboards by name, in two rows that both end at `x`; the first row is centred on `mid`.
+    pub fn keyboards(&mut self, now: &str, act: fn(&'static str) -> A, x: f32, mid: f32) {
+        let now = now.split(',').next().unwrap_or("us");
+        for (row, part) in [&crate::config::KEYBOARDS[..3], &crate::config::KEYBOARDS[3..]].into_iter().enumerate() {
+            let all: Vec<(&str, A)> = part.iter().map(|k| (k.0, act(k.1))).collect();
+            self.choice(&all, part.iter().position(|k| k.1 == now).unwrap_or(usize::MAX), x, mid + row as f32 * 48.0);
+        }
+    }
     pub fn switch(&mut self, on: bool, x: f32, mid: f32, a: A) {
         let r = Rect::new(x - 56.0, mid - 16.0, 56.0, 32.0);
         self.hit(r, a);
