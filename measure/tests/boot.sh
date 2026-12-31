@@ -39,7 +39,7 @@ for ((i=0;i<30;i++)); do mon "screendump $T/lock.ppm"
   python3 -c 'import sys;d=open(sys.argv[1],"rb").read();m=d[len(d)//3:len(d)//3+30000];sys.exit(max(m)<40 or min(m)==0)' "$T/lock.ppm" && { locked=yes; break; }; done
 echo "lock screen drawn after $((SECONDS-from)) s"; mon "sendkey ret"; sleep 8
 # Files: open the USB drive, make a folder on it, eject
-mon "sendkey meta_l-e"; sleep 8; click 460 500; sleep 10; mon "screendump $T/files.ppm"; click 1378 172; sleep 3
+mon "sendkey meta_l-e"; sleep 8; click 460 500; sleep 10; mon "screendump $T/files.ppm"; click 1328 172; sleep 3
 for t in o k ret; do mon "sendkey $t"; done; sleep 3; used=$(od -An -tu1 -j $((1048576+37)) -N1 "$T/stick.img" | tr -d " "); mon "screendump $T/files2.ppm"; click 564 500; ejected=no
 # FAT marks a drive that is in use; the mark goes away when it is ejected
 for ((i=0;i<20;i++)); do [ "$(od -An -tu1 -j $((1048576+37)) -N1 "$T/stick.img" | tr -d ' ')" = 0 ] && { ejected=yes; break; }; sleep 2; done

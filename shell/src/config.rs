@@ -61,7 +61,7 @@ impl Config {
             style: Style::Joined,
             reduced_motion: false,
             language: "en".into(),
-            pins: ["google-chrome", "yurt-files", "yurt-settings", "foot"].map(String::from).into(),
+            pins: ["google-chrome", "yurt-files", "yurt-settings", "foot", "yurt-install"].map(String::from).into(),
             volume: true,
             wifi: true,
             battery: true,
