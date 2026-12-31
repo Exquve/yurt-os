@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=My phone
+Name[tr]=Telefonum
+Comment=Your phone on this screen
+Comment[tr]=Telefonun bu ekranda
+Exec=yurt-shell phone
+Icon=yurt-phone
+Terminal=false
+Categories=Utility;
+Keywords=android;iphone;mirror;telefon;scrcpy;

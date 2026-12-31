@@ -17,6 +17,7 @@ mod lock;
 mod modules;
 mod motion;
 mod night;
+mod phone;
 mod printers;
 mod settings;
 mod share;

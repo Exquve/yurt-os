@@ -111,15 +111,30 @@ impl<'a> Canvas<'a> {
         let (x0, y0, x1, y1) = self.bounds(r);
         // columns that are inside in every row between the first and last pixel row
         let (in0, in1) = ((r.x + radius.max(1.0)).ceil() as i32, (r.x + r.w - radius.max(1.0)).floor() as i32);
+        let (in0, in1) = (in0.clamp(x0, x1.max(x0)), in1.clamp(x0, x1.max(x0)));
         for y in y0..y1 {
-            let whole = y as f32 >= r.y + 1.0 && y as f32 + 1.0 <= r.y + r.h - 1.0;
-            for x in x0..x1 {
-                if whole && x >= in0 && x < in1 {
-                    self.blend(x, y, c, 1.0);
-                    continue;
-                }
+            let whole = in1 > in0 && y as f32 >= r.y + 1.0 && y as f32 + 1.0 <= r.y + r.h - 1.0;
+            if whole {
+                self.fill(in0, in1, y, c);
+            }
+            for x in (x0..if whole { in0 } else { x1 }).chain(if whole { in1..x1 } else { 0..0 }) {
                 let d = distance(x as f32 + 0.5, y as f32 + 0.5, &r, radius);
                 self.blend(x, y, c, (0.5 - d).clamp(0.0, 1.0));
+            }
+        }
+    }
+
+    /// One colour over a piece of a row.
+    fn fill(&mut self, x0: i32, x1: i32, y: i32, c: Color) {
+        let a = (c.3 * self.alpha * 256.0) as u32;
+        if a == 0 {
+            return;
+        }
+        let i = ((y * self.row + x0) * 4) as usize;
+        let add = [c.2, c.1, c.0, 255].map(|v| v as u32 * a + 128);
+        for p in self.px[i..i + (x1 - x0) as usize * 4].as_chunks_mut::<4>().0 {
+            for k in 0..4 {
+                p[k] = ((add[k] + p[k] as u32 * (256 - a)) >> 8) as u8;
             }
         }
     }
@@ -149,6 +164,9 @@ impl<'a> Canvas<'a> {
         let (in0, in1) = ((r.x + radius.max(1.0)).ceil() as i32, (r.x + r.w - radius.max(1.0)).floor() as i32);
         let place = |v: f32, from: f32, size: f32, n: usize| ((v + 0.5 - from) / size.max(1.0) * n as f32 - 0.5).clamp(0.0, n as f32 - 1.001);
         let mut line = [[0.0f32; 3]; W];
+        let (in0, in1) = (in0.clamp(x0, x1.max(x0)), in1.clamp(x0, x1.max(x0)));
+        // where each column lies in the small picture, and how far to the next point
+        let across: Vec<(usize, f32)> = (x0..x1).map(|x| place(x as f32, self.screen.x, self.screen.w, W)).map(|u| (u as usize, u.fract())).collect();
         for y in y0..y1 {
             let v = place(y as f32, self.screen.y, self.screen.h, H);
             let (j, f) = (v as usize, v.fract());
@@ -158,13 +176,23 @@ impl<'a> Canvas<'a> {
                     l[k] = c * (1.0 - dark) + GLASS[k] * dark;
                 }
             }
-            let whole = y as f32 >= r.y + 1.0 && y as f32 + 1.0 <= r.y + r.h - 1.0;
-            for x in x0..x1 {
+            let whole = in1 > in0 && y as f32 >= r.y + 1.0 && y as f32 + 1.0 <= r.y + r.h - 1.0;
+            // neighbours round differently, so that no steps are seen in the soft colours
+            let grain = if y & 1 == 0 { [0.1, 0.6] } else { [0.85, 0.35] };
+            let plain = whole && self.alpha == 1.0;
+            if plain {
+                let at = ((y * self.row + in0) * 4) as usize;
+                let row = self.px[at..at + (in1 - in0) as usize * 4].as_chunks_mut::<4>().0;
+                for (n, (p, (i, f))) in row.iter_mut().zip(&across[(in0 - x0) as usize..]).enumerate() {
+                    let (a, b, g) = (line[*i], line[*i + 1], grain[(in0 as usize + n) & 1]);
+                    let c = |k: usize| (a[k] + (b[k] - a[k]) * f + g) as i32 as u8;
+                    *p = [c(2), c(1), c(0), 255];
+                }
+            }
+            for x in (x0..if plain { in0 } else { x1 }).chain(if plain { in1..x1 } else { 0..0 }) {
                 let cover = if whole && x >= in0 && x < in1 { 1.0 } else { (0.5 - distance(x as f32 + 0.5, y as f32 + 0.5, &r, radius)).clamp(0.0, 1.0) };
-                let u = place(x as f32, self.screen.x, self.screen.w, W);
-                let (i, f) = (u as usize, u.fract());
-                // neighbours round differently, so that no steps are seen in the soft colours
-                let grain = [0.1, 0.6, 0.85, 0.35][((x & 1) + (y & 1) * 2) as usize];
+                let (i, f) = across[(x - x0) as usize];
+                let grain = grain[(x & 1) as usize];
                 let c = [0, 1, 2].map(|k| (line[i][k] * (1.0 - f) + line[i + 1][k] * f + grain) as u8);
                 self.blend(x, y, Color(c[0], c[1], c[2], 1.0), cover);
             }
@@ -174,8 +202,12 @@ impl<'a> Canvas<'a> {
     fn edge(&mut self, r: Rect, radius: f32, s: f32) {
         let line = s.max(1.0);
         let (x0, y0, x1, y1) = self.bounds(r);
+        // the middle has no edge
+        let far = radius + line + 2.0;
+        let (in0, in1) = (((r.x + far) as i32).clamp(x0, x1.max(x0)), ((r.x + r.w - far) as i32).clamp(x0, x1.max(x0)));
         for y in y0..y1 {
-            for x in x0..x1 {
+            let middle = in1 > in0 && y as f32 > r.y + line + 2.0 && (y as f32) < r.y + r.h - line - 3.0;
+            for x in (x0..if middle { in0 } else { x1 }).chain(if middle { in1..x1 } else { 0..0 }) {
                 let d = distance(x as f32 + 0.5, y as f32 + 0.5, &r, radius);
                 if d > -line - 1.0 {
                     // light falls from above
@@ -706,6 +738,29 @@ fn render(d: &str, size: f32, line: bool) -> Stamp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// cargo test --release -- --ignored --nocapture window_time
+    #[test]
+    #[ignore]
+    fn window_time() {
+        let (w, h) = (1000, 720);
+        crate::ground::load(crate::config::WALLPAPER);
+        let (mut px, mut ink) = (vec![0u8; (w * h * 4) as usize], Ink::new());
+        let mut t = [std::time::Duration::ZERO; 4];
+        for _ in 0..50 {
+            let mut cv = Canvas::new(&mut px, w, h, Rect::new(-183.0, -24.0, 1366.0, 768.0));
+            let all = Rect::new(0.0, 0.0, w as f32, h as f32);
+            let mut step = |n: usize, f: &mut dyn FnMut()| {
+                let a = std::time::Instant::now();
+                f();
+                t[n] += a.elapsed();
+            };
+            step(0, &mut || cv.frost(all, 20.0, 0.76));
+            step(1, &mut || cv.edge(all, 20.0, 1.0));
+            step(2, &mut || (0..18).for_each(|i| cv.round(Rect::new(20.0 + (i % 3) as f32 * 320.0, 60.0 + (i / 3) as f32 * 96.0, 310.0, 84.0), 22.0, Color::PALE)));
+            step(3, &mut || (0..36).for_each(|i| drop(ink.text(&mut cv, "The quick brown fox jumps over", Weight::Regular, 14.0, 20.0, 20.0 * i as f32, Color::TEXT))));
+        }
+        println!("ground, edge, cards, texts: {:?}", t.map(|t| t / 50));
+    }
     #[test]
     fn text_is_measured_and_shortened() {
         let mut i = Ink::new();

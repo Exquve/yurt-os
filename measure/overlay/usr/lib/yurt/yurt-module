@@ -53,7 +53,7 @@ drop(){
 remove(){
   local m=$1 c
   if ! [ -e "$HAVE/$m" ]; then # added in another way: only the program itself goes
-    read -ra packages <<< "$(get "$m" packages)"; dpkg-query -W -f '${db:Status-Status}\n' "${packages[0]}" 2>/dev/null | grep -q '^installed' || return 0
+    read -ra packages <<< "$(get "$m" packages)"; [ ${#packages[@]} -gt 0 ] || return 0; dpkg-query -W -f '${db:Status-Status}\n' "${packages[0]}" 2>/dev/null | grep -q '^installed' || return 0
     echo "${packages[0]}" > "$HAVE/.packages-$m"
   fi
   for c in "$LIST"/*.conf; do c=$(basename "$c" .conf); [ "$(get "$c" inside)" != "$m" ] || remove "$c"; done

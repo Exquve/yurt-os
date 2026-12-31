@@ -8,6 +8,7 @@ trap 'umount "$M"/{proc,dev} "$M" 2>/dev/null; if mountpoint -q "$W"; then umoun
 mount -t proc proc "$M/proc"; mount --bind /dev "$M/dev"
 tar -C "$B/overlay" --owner=0 --group=0 --mode=u+w,go-w -c usr | tar -C "$M" --no-overwrite-dir -x
 rm -f "$M/etc/resolv.conf"; cp /etc/resolv.conf "$M/etc/"
+for f in "${CURL_CA_BUNDLE:-}" "${SSL_CERT_FILE:-}"; do [ ! -f "$f" ] || install -Dm644 "$f" "$M$f"; done # behind a proxy with its own certificate
 printf '#!/bin/sh\nexit 101\n' > "$M/usr/sbin/policy-rc.d"; chmod 755 "$M/usr/sbin/policy-rc.d"
 run(){ chroot "$M" /usr/lib/yurt/yurt-module "$1"; echo $?; }
 list(){ chroot "$M" dpkg-query -W -f '${db:Status-Status} ${Package}\n' | sort; }

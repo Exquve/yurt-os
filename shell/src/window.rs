@@ -322,6 +322,10 @@ struct Host<A: App> {
     dirty: bool,
     end: bool,
     scroll: f32,
+    /// Where the wheel wants to go; the content glides there
+    goal: Option<f32>,
+    moved: Instant,
+    still: bool,
     deepest: f32,
     ctrl: bool,
     shift: bool,
@@ -394,6 +398,9 @@ pub fn run<A: App>(make: impl FnOnce(&Wake, &Lang) -> A) -> Result<(), String> {
         dirty: true,
         end: false,
         scroll: 0.0,
+        goal: None,
+        moved: Instant::now(),
+        still: Config::load().reduced_motion,
         deepest: 0.0,
         ctrl: false,
         shift: false,
@@ -442,7 +449,8 @@ pub fn run<A: App>(make: impl FnOnce(&Wake, &Lang) -> A) -> Result<(), String> {
             s.with(|a, c| changed = a.tick(c));
             s.dirty = was || changed;
         }
-        if s.dirty && s.ready && !s.waiting {
+        if (s.dirty || s.goal.is_some()) && s.ready && !s.waiting {
+            s.glide();
             s.draw(&qh);
         }
         conn.flush().map_err(|x| e(&x))?;
@@ -525,11 +533,15 @@ impl<A: App> Host<A> {
     }
     /// Runs one of the app's functions and draws again.
     fn with(&mut self, f: impl FnOnce(&mut A, &mut Cx)) {
-        let title = self.app.title();
+        let (title, at) = (self.app.title(), self.scroll);
         let (scale, height) = (self.scale(), (self.size.1 as i32 * self.factor) as f32);
         let mut cx = Cx { size: self.text_size, mouse: self.mouse.unwrap_or_default(), scale, height, windows: &self.windows, ctrl: self.ctrl, shift: self.shift, wake: &self.wake, lang: &self.lang, scroll: &mut self.scroll, close: false, copy: None, paste: false, ink: &mut self.ink };
         f(&mut self.app, &mut cx);
         let (size, paste) = (cx.size, cx.paste);
+        // the app went somewhere itself
+        if *cx.scroll != at {
+            self.goal = None;
+        }
         if cx.copy.is_some() {
             self.to_copy = cx.copy;
         }
@@ -576,6 +588,20 @@ impl<A: App> Host<A> {
         self.end |= may;
     }
 
+    /// Moves the content a part of the way to where the wheel wants it.
+    fn glide(&mut self) {
+        let now = Instant::now();
+        let dt = now.duration_since(self.moved).as_secs_f32().min(0.05);
+        self.moved = now;
+        if let Some(to) = self.goal {
+            let left = to - self.scroll;
+            self.scroll += left * (1.0 - (-dt * 16.0).exp());
+            if left.abs() < 0.6 {
+                (self.scroll, self.goal) = (to, None);
+            }
+        }
+    }
+
     fn draw(&mut self, qh: &QueueHandle<Self>) {
         self.dirty = false;
         let (w, h) = (self.size.0 as i32 * self.factor, self.size.1 as i32 * self.factor);
@@ -604,7 +630,7 @@ impl<A: App> Host<A> {
         self.app.draw(&mut ui);
         self.deepest = ui.deepest.max(0.0);
         if self.scroll > self.deepest {
-            self.scroll = self.deepest;
+            (self.scroll, self.goal) = (self.deepest, None);
             self.dirty = true;
         }
         let surface = self.window.wl_surface();
@@ -778,9 +804,17 @@ impl<A: App> PointerHandler for Host<A> {
                         continue;
                     }
                     self.dirty = was;
-                    let to = (self.scroll + d).clamp(0.0, self.deepest);
+                    let to = (self.goal.unwrap_or(self.scroll) + d).clamp(0.0, self.deepest);
                     self.dirty |= to != self.scroll;
-                    self.scroll = to;
+                    // fingers on a touchpad lead the content themselves, a wheel comes in steps
+                    if (vertical.discrete != 0 || vertical.value120 != 0) && !self.still && to != self.scroll {
+                        if self.goal.is_none() {
+                            self.moved = Instant::now() - Duration::from_millis(12);
+                        }
+                        self.goal = Some(to);
+                    } else {
+                        (self.scroll, self.goal) = (to, None);
+                    }
                 }
             }
         }

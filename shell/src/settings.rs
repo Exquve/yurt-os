@@ -173,11 +173,11 @@ fn about() -> Vec<(&'static str, String)> {
 }
 
 impl Settings {
-    pub fn new(_: &Wake, _: &Lang) -> Self {
+    pub fn new(_: &Wake, _: &Lang, modules: bool) -> Self {
         Settings {
             blue: None, pads: vec![], printers: None, test: None, ticks: 0,
-            page: Page::Look, config: Config::load(), pictures: vec![], asked: false, volume: None, outputs: vec![], light: None, languages: languages(), keyboard: config::keyboard(),
-            zones: vec![], zone: String::new(), input: String::new(), failed: false, next_set: Instant::now(), pending: None, about: vec![], apps: vec![], modules: vec![], change: None, updates: updates::here().then(updates::read), asked_update: None, news: channel(),
+            page: if modules { Page::Modules } else { Page::Look }, config: Config::load(), pictures: vec![], asked: false, volume: None, outputs: vec![], light: None, languages: languages(), keyboard: config::keyboard(),
+            zones: vec![], zone: String::new(), input: String::new(), failed: false, next_set: Instant::now(), pending: None, about: vec![], apps: vec![], modules: if modules { modules::all() } else { vec![] }, change: None, updates: updates::here().then(updates::read), asked_update: None, news: channel(),
         }
     }
 
@@ -646,6 +646,16 @@ impl App for Settings {
                     }
                     y = next;
                 }
+                // whose work the modules are
+                let all: Vec<&Module> = self.modules.iter().filter(|m| !m.credits.is_empty()).collect();
+                y += 10.0;
+                ui.text(l.t("Made by others, with thanks"), Weight::Semi, 13.0, x, y, Color::SOFT);
+                for m in all {
+                    y += 20.0;
+                    let t = ui.fit(&format!("{}: {}", l.t(&m.name), m.credits), Weight::Regular, 12.5, right - x);
+                    ui.text(&t, Weight::Regular, 12.5, x, y, Color::SOFT.alpha(0.6));
+                }
+                y += 24.0;
             }
             Page::Updates => {
                 let u = self.updates.clone().unwrap_or_default();

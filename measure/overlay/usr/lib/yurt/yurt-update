@@ -36,6 +36,8 @@ run(){
   wait; rm -f /run/yurt/dpkg
   [ $r = 0 ] || { dpkg --configure -a >> /run/yurt/update.log 2>&1; apt-get -y -f install >> /run/yurt/update.log 2>&1 || r=2; }
   /usr/lib/yurt/yurt-kernel now || r=2
+  # what came past Debian has its own version
+  [ ! -e /var/lib/yurt/modules/phone ] || /usr/lib/yurt/module-phone fresh >> /run/yurt/update.log 2>&1 || true
   apt-get clean; sync; grub-editenv $ENV set trial=3; date +%s > $V/restart; [ $r != 2 ] || fail install
   waiting > $V/waiting; rm -f $V/back
 }

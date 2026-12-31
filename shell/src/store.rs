@@ -105,7 +105,7 @@ fn all() -> Vec<Module> {
 fn row(f: flathub::Found) -> Module {
     let here = flathub::here(&f.id);
     let id = Some(f.id.clone());
-    Module { id: f.id, name: f.name, about: f.about, inside: f.checked.then(String::new), group: "From Flathub".into(), disk: 0, here, flathub: id.clone(), looks: id.clone(), opens: id }
+    Module { id: f.id, name: f.name, about: f.about, inside: f.checked.then(String::new), group: "From Flathub".into(), credits: String::new(), disk: 0, here, flathub: id.clone(), looks: id.clone(), opens: id }
 }
 fn logos_of(all: &[Module]) -> Vec<String> {
     all.iter().filter_map(|m| m.looks.clone()).collect()

@@ -69,6 +69,7 @@ pub fn own(id: &str) -> Option<(&'static str, crate::draw::Color)> {
         "yurt-text" => (DOCUMENT, Color(74, 140, 122, 1.0)),
         "yurt-view" => (PICTURE, Color(143, 119, 183, 1.0)),
         "yurt-measure" => (CLOCK, Color(96, 116, 150, 1.0)),
+        "yurt-phone" => (PHONE, Color(96, 116, 150, 1.0)),
         "yurt-tasks" => (ACTIVITY, Color(219, 106, 91, 1.0)),
         "foot" | "org.codeberg.dnkl.foot" => (TERMINAL, Color(52, 73, 79, 1.0)),
         _ => return None,
@@ -79,3 +80,4 @@ pub const TILES: &str = "M5.500 5h13a1.500 1.500 0 0 1 1.500 1.500v4h-16v-4A1.50
 pub const LIST: &str = "M9 6.500h11M9 12h11M9 17.500h11M4.500 6.500h.500M4.500 12h.500M4.500 17.500h.500";
 pub const DOWN: &str = "M6 9.500l6 6l6-6";
 pub const UP: &str = "M6 14.500l6-6l6 6";
+pub const PHONE: &str = "M9 3h6a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-6a2 2 0 0 1-2-2v-14a2 2 0 0 1 2-2zM11 18h2";

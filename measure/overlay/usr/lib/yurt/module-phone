@@ -1,0 +1,23 @@
+#!/bin/bash
+# scrcpy shows an Android phone. This is the program its makers publish, checked against the sum below: Debian has it only in contrib and
+# without the part that runs on the phone. `fresh` brings a newer one after an update of Yurt OS.
+set -eu
+V=5.2 SUM=b5a13b73dd82d39dd2816b68e28c2f1ef8944d116b29b21b7f0ffd4cda174a9d TO=/opt/scrcpy
+RULE=/etc/udev/rules.d/70-yurt-phone.rules ENTRY=/usr/local/share/applications/yurt-phone.desktop
+udev(){ [ ! -d /run/udev ] || { udevadm control --reload; udevadm trigger --subsystem-match=usb; }; }
+get(){
+  T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+  curl -fsSL --retry 2 -o "$T/a" "https://github.com/Genymobile/scrcpy/releases/download/v$V/scrcpy-linux-x86_64-v$V.tar.gz" || exit 12
+  echo "$SUM  $T/a" | sha256sum -c --quiet || exit 1
+  mkdir "$T/new"; tar -xzf "$T/a" -C "$T/new" --strip-components=1 --no-same-owner; echo $V > "$T/new/version"; chmod 755 "$T/new"
+  rm -rf $TO; mkdir -p /opt; cp -r "$T/new" $TO
+}
+case ${1:-} in
+before) get;;
+fresh) [ "$(cat $TO/version 2>/dev/null)" = $V ] || get;;
+after)
+  # who sits at the computer may use a phone that offers debugging
+  mkdir -p /etc/udev/rules.d "${ENTRY%/*}"; echo 'SUBSYSTEM=="usb", ENV{ID_USB_INTERFACES}=="*:ff4201:*", TAG+="uaccess"' > $RULE; udev
+  cp /usr/lib/yurt/yurt-phone.desktop $ENTRY;;
+gone) rm -rf $TO $RULE $ENTRY; udev;;
+esac
