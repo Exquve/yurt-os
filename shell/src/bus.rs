@@ -31,6 +31,23 @@ pub struct Track {
     pub length: f32,
     pub position: f32,
     pub at: Instant,
+    /// The file, when it is one of this computer
+    pub url: String,
+    id: String,
+    pub previous: bool,
+    pub next: bool,
+    pub seek: bool,
+    /// Nothing where the player does not offer it
+    pub shuffle: Option<bool>,
+    /// 0 no, 1 the list, 2 this song
+    pub repeat: Option<u8>,
+}
+
+impl Track {
+    /// Seconds that have been played
+    pub fn gone(&self) -> f32 {
+        self.position + if self.playing { self.at.elapsed().as_secs_f32() } else { 0.0 }
+    }
 }
 
 pub enum Event {
@@ -125,6 +142,7 @@ impl Bus {
         b.send(std_msg::request_name(NOTE, 4)); // 4: do not wait in line if another program has it
         b.send(std_msg::add_match(&format!("type='signal',interface='{PROPS}',member='PropertiesChanged',path='{PLAYER_PATH}'")));
         b.send(std_msg::add_match(&format!("type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged',arg0namespace='{PLAYER}'")));
+        b.send(std_msg::add_match(&format!("type='signal',interface='{PLAYER_IF}',member='Seeked',path='{PLAYER_PATH}'")));
         if let Some(s) = b.send(std_msg::list_names()) {
             b.waiting.insert(s, true);
         }
@@ -170,7 +188,7 @@ impl Bus {
                 }
                 event
             }
-            MessageType::Signal if h.member.as_deref() == Some("PropertiesChanged") => {
+            MessageType::Signal if matches!(h.member.as_deref(), Some("PropertiesChanged" | "Seeked")) => {
                 let from = h.sender.clone()?;
                 self.ask(&from);
                 None
@@ -282,14 +300,60 @@ impl Bus {
         all.clone().find(|t| t.playing).or(all.next())
     }
 
-    /// `command` is PlayPause or Next.
+    fn player(&self) -> Option<&(String, Track)> {
+        let shown = self.track()?;
+        self.players.iter().find(|p| std::ptr::eq(&p.1, shown))
+    }
+
+    /// `command` is PlayPause, Next or Previous.
     pub fn control(&mut self, command: &str) {
-        let shown = self.track().map(|t| t.title.clone());
-        if let Some(name) = self.players.iter().rev().find(|p| Some(&p.1.title) == shown.as_ref()).map(|p| p.0.clone()) {
+        if let Some(name) = self.player().map(|p| p.0.clone()) {
             self.send(MessageBuilder::new().call(command).with_interface(PLAYER_IF).on(PLAYER_PATH).at(name).build());
         }
     }
+
+    /// Asks again: not every player tells how far it is.
+    pub fn refresh(&mut self) {
+        if let Some(name) = self.player().map(|p| p.0.clone()) {
+            self.ask(&name);
+        }
+    }
+
+    pub fn shuffle(&mut self) {
+        if let Some((name, on)) = self.player().and_then(|p| Some((p.0.clone(), !p.1.shuffle?))) {
+            self.set(&name, "Shuffle", on);
+        }
+    }
+
+    /// Off, the whole list, this song, off
+    pub fn repeat(&mut self) {
+        if let Some((name, n)) = self.player().and_then(|p| Some((p.0.clone(), p.1.repeat?))) {
+            self.set(&name, "LoopStatus", REPEAT[(n as usize + 1) % 3]);
+        }
+    }
+
+    fn set(&mut self, player: &str, what: &str, value: impl rustbus::Marshal) {
+        let mut m = MessageBuilder::new().call("Set").with_interface(PROPS).on(PLAYER_PATH).at(player).build();
+        if m.body.push_param2(PLAYER_IF, what).is_ok() && m.body.push_variant(value).is_ok() {
+            self.send(m);
+            self.ask(player);
+        }
+    }
+
+    /// Goes to this second of the song.
+    pub fn seek(&mut self, second: f32) {
+        let Some((name, id)) = self.player().filter(|p| p.1.seek).map(|p| (p.0.clone(), p.1.id.clone())) else { return };
+        let mut m = MessageBuilder::new().call("SetPosition").with_interface(PLAYER_IF).on(PLAYER_PATH).at(&name).build();
+        if let Ok(id) = rustbus::wire::ObjectPath::new(id.as_str())
+            && m.body.push_param2(id, (second as f64 * 1e6) as i64).is_ok()
+        {
+            self.send(m);
+            self.ask(&name);
+        }
+    }
 }
+
+const REPEAT: [&str; 3] = ["None", "Playlist", "Track"];
 
 fn track(m: &MarshalledMessage) -> Option<Track> {
     let all = m.body.parser().get::<HashMap<&str, Variant>>().ok()?;
@@ -297,20 +361,73 @@ fn track(m: &MarshalledMessage) -> Option<Track> {
     let text = |k: &str| meta.get(k).and_then(|v| v.get::<&str>().ok()).unwrap_or_default();
     // some players send whole numbers without a sign
     let micro = |v: Option<&Variant>| v.and_then(|v| v.get::<i64>().ok().or(v.get::<u64>().ok().map(|x| x as i64))).unwrap_or(0).max(0) as f32 / 1e6;
+    let yes = |k: &str| all.get(k).and_then(|v| v.get::<bool>().ok()).unwrap_or(true);
     Some(Track {
         title: plain(text("xesam:title")),
         artist: plain(&meta.get("xesam:artist").and_then(|v| v.get::<Vec<&str>>().ok()).unwrap_or_default().join(", ")),
-        art: text("mpris:artUrl").to_string(),
+        art: picture(text("mpris:artUrl")),
         playing: all.get("PlaybackStatus").and_then(|v| v.get::<&str>().ok()) == Some("Playing"),
         length: micro(meta.get("mpris:length")),
         position: micro(all.get("Position")),
         at: Instant::now(),
+        url: text("xesam:url").to_string(),
+        id: meta.get("mpris:trackid").and_then(|v| v.get::<rustbus::wire::ObjectPath<&str>>().ok().map(|p| p.as_ref().to_string()).or(v.get::<&str>().ok().map(str::to_string))).unwrap_or_default(),
+        previous: yes("CanGoPrevious"),
+        next: yes("CanGoNext"),
+        seek: yes("CanSeek"),
+        shuffle: all.get("Shuffle").and_then(|v| v.get::<bool>().ok()),
+        repeat: all.get("LoopStatus").and_then(|v| v.get::<&str>().ok()).and_then(|v| REPEAT.iter().position(|r| *r == v)).map(|n| n as u8),
     })
+}
+
+/// Some players send the picture itself: it becomes a file, and only its place is remembered.
+fn picture(url: &str) -> String {
+    let Some((kind, data)) = url.strip_prefix("data:").and_then(|u| u.split_once(',')) else { return url.chars().take(2000).collect() };
+    let Ok(dir) = std::env::var("XDG_RUNTIME_DIR") else { return String::new() };
+    if !kind.ends_with(";base64") || data.len() > 8_000_000 {
+        return String::new();
+    }
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    data.hash(&mut h);
+    let file = format!("{dir}/yurt-art-{:x}", h.finish());
+    if !std::path::Path::new(&file).exists() {
+        for old in std::fs::read_dir(&dir).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("yurt-art-")) {
+            let _ = std::fs::remove_file(old.path());
+        }
+        let _ = std::fs::write(&file, base64(data));
+    }
+    format!("file://{file}")
+}
+
+fn base64(t: &str) -> Vec<u8> {
+    let (mut out, mut keep, mut bits) = (Vec::with_capacity(t.len() * 3 / 4), 0u32, 0);
+    for c in t.bytes() {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            _ => continue,
+        };
+        keep = keep << 6 | v as u32;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((keep >> bits) as u8);
+        }
+    }
+    out
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{error, plain};
+    use super::{base64, error, plain};
+    #[test]
+    fn pictures_as_text() {
+        assert_eq!((base64("WXVydA=="), base64("WXVydCBPUw==")), (b"Yurt".to_vec(), b"Yurt OS".to_vec()));
+    }
     #[test]
     fn refusal() {
         let b = error(7, ":1.5", "org.x.No");

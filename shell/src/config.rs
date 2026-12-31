@@ -29,6 +29,10 @@ pub struct Config {
     pub game: bool,
     /// Tasks opens with graphs
     pub advanced: bool,
+    /// How Files shows a folder: large, small or list
+    pub files: String,
+    /// name, date, size or kind; a minus in front turns the order round
+    pub order: String,
 }
 
 pub const WALLPAPER: &str = "/usr/share/yurt/wallpaper.png";
@@ -67,6 +71,8 @@ impl Config {
             awake: vec![],
             game: true,
             advanced: false,
+            files: "large".into(),
+            order: "name".into(),
         };
         for (k, v) in pairs(text) {
             match k {
@@ -97,6 +103,8 @@ impl Config {
                 }
                 "night" => c.night = v == "on",
                 "tasks" => c.advanced = v == "advanced",
+                "files" => c.files = v.into(),
+                "order" => c.order = v.into(),
                 "wallpaper" => c.wallpaper = v.into(),
                 _ => {}
             }

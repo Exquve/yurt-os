@@ -1,7 +1,7 @@
 //! The bar: three parts at the bottom of the screen. The one in the middle, the pill, grows to
 //! show what is happening. Nothing is drawn while nothing changes.
 use crate::{
-    apps, bus::{Bus, Event, Note, Track}, config::{Config, Style}, control, draw::{Canvas, Color, Image, Ink, Rect, Weight},
+    apps, bus::{Bus, Event, Note, Track}, config::{Config, Style}, control, draw::{Photo, Canvas, Color, Image, Ink, Rect, Weight},
     icons, lang::Lang, motion::{self, Spring, Tone}, night::Night, clip::Clip, sleep::{self, Sleep}, system::{self, Net}, windows::{HasWindows, Window, Windows},
 };
 use panel::{Act, Kind, Panel};
@@ -48,6 +48,8 @@ enum Hit {
     Menu,
     App(usize),
     Pill,
+    /// The clock that moved to the right while music plays
+    Clock,
     PlayPause,
     Next,
     Sound,
@@ -112,7 +114,11 @@ pub struct Shell {
     notes: Vec<(View, Option<Instant>)>,
     track: Option<Track>,
     paused_at: Option<Instant>,
-    art: Option<Image>,
+    art: Option<Photo>,
+    /// Where the picture of the song is, once it is on this computer
+    art_file: Option<std::path::PathBuf>,
+    /// Among the favourites; nothing when that cannot be said
+    loved: Option<bool>,
     net: Net,
     battery: Option<system::Battery>,
     memory_warned: bool,
@@ -203,6 +209,8 @@ pub fn run() -> Result<(), String> {
         track: None,
         paused_at: None,
         art: None,
+        art_file: None,
+        loved: None,
         net: Net::None,
         battery: None,
         memory_warned: false,
@@ -440,6 +448,8 @@ impl Shell {
                 }
             }
             Some(&"reload") => self.reload(),
+            // the picture of the song has arrived
+            Some(&"art") => self.art = None,
             Some(&"open") => match p.get(1) {
                 // the list of networks, from Settings
                 Some(&"wifi") => {
@@ -451,6 +461,7 @@ impl Shell {
                 Some(&"menu") => self.toggle_panel(Kind::Menu),
                 Some(&"control") => self.toggle_panel(Kind::Control),
                 Some(&"day") => self.toggle_panel(Kind::Day),
+                Some(&"music") if self.track.is_some() => self.toggle_panel(Kind::Music),
                 _ => {}
             },
             _ => {}
@@ -517,6 +528,10 @@ impl Shell {
                 let t = self.bus.as_ref().and_then(|b| b.track()).cloned();
                 if t.as_ref().map(|t| &t.art) != self.track.as_ref().map(|t| &t.art) {
                     self.art = None;
+                    self.art_file = t.as_ref().and_then(|t| art(&t.art));
+                }
+                if t.as_ref().map(|t| &t.url) != self.track.as_ref().map(|t| &t.url) {
+                    self.loved = t.as_ref().and_then(|t| panel::loved(&t.url));
                 }
                 self.paused_at = match &t {
                     Some(t) if !t.playing => self.paused_at.or(self.track.is_some().then(Instant::now)),
@@ -524,6 +539,9 @@ impl Shell {
                 };
                 // a player that was already paused when we first saw it stays hidden
                 self.track = t.filter(|t| t.playing || self.paused_at.is_some());
+                if self.track.is_none() && self.is_open(Kind::Music) {
+                    self.close_panel();
+                }
             }
         }
     }
@@ -586,8 +604,13 @@ impl Shell {
             self.show_until = None;
             self.dirty = true;
         }
+        // the player stays as long as it is open
+        if self.is_open(Kind::Music) && self.paused_at.is_some() {
+            self.paused_at = Some(now);
+        }
         if self.paused_at.is_some_and(|p| now >= p + Duration::from_secs(10)) {
             (self.paused_at, self.track, self.art) = (None, None, None);
+            self.art_file = None;
             self.dirty = true;
         }
         let over_pill = self.mouse.is_some_and(|(x, y)| self.hits.iter().any(|h| matches!(h.1, Hit::Pill | Hit::PlayPause | Hit::Next) && h.0.has(x, y)));
@@ -625,6 +648,7 @@ impl Shell {
             }
         }
         let day = self.is_open(Kind::Day);
+        let player = self.is_open(Kind::Music);
         let view = match (&self.show_until, self.notes.first(), &self.track) {
             (Some(s), ..) => s.0.clone(),
             (_, Some(n), _) => n.0.clone(),
@@ -639,7 +663,7 @@ impl Shell {
             self.dirty = true;
         }
         // the sound wave of a playing song moves calmly, 12 times a second
-        let playing = matches!(self.view, View::Music) && self.track.as_ref().is_some_and(|t| t.playing) && !self.config.reduced_motion && !day;
+        let playing = (player || matches!(self.view, View::Music)) && self.track.as_ref().is_some_and(|t| t.playing) && !self.config.reduced_motion && !day;
         if playing || ((self.view == View::MusicOpen || (day && self.track.as_ref().is_some_and(|t| t.playing))) && now > self.last + Duration::from_millis(500)) {
             let next = self.last + Duration::from_millis(if playing { 83 } else { 500 });
             self.dirty |= now >= next;
@@ -745,7 +769,7 @@ impl Shell {
         let right = Rect::new(rx, bottom - bar, rw, bar);
         self.rects = [left, pill, right];
         // the day panel is the pill itself, drawn on the panel's own surface
-        let day = self.panel.as_ref().is_some_and(|p| p.kind == Kind::Day && p.ready);
+        let day = self.panel.as_ref().is_some_and(|p| p.kind.pill() && p.ready);
         let mut parts = vec![];
         if style == Style::Single {
             let top = if day { bar } else { ph.max(bar) };
@@ -899,10 +923,16 @@ impl Shell {
             any = true;
             let n = system::now();
             let t = format!("{:02}:{:02}", n.hour, n.minute);
+            let tw = self.ink.width(&t, Weight::Semi, 18.0 * s);
             if let Some(cv) = cv {
+                let b = Rect::new(x + pen - 10.0 * s, y + 10.0 * s, tw + 24.0 * s, 44.0 * s);
+                if self.mouse.is_some_and(|(x, y)| b.has(x, y)) {
+                    cv.round(Rect { w: tw + 20.0 * s, ..b }, 22.0 * s, Color::PALE.alpha(0.6));
+                }
                 self.ink.text(cv, &t, Weight::Semi, 18.0 * s, x + pen, mid, Color::TEXT);
+                self.hits.push((b, Hit::Clock));
             }
-            pen += self.ink.width(&t, Weight::Semi, 18.0 * s);
+            pen += tw;
         }
         if any { pen + 24.0 * s } else { 0.0 }
     }
@@ -990,14 +1020,9 @@ impl Shell {
                 let artist = self.ink.fit(&t.artist, Weight::Regular, 14.0 * s, 260.0 * s);
                 let tw = self.ink.width(&title, Weight::Semi, 17.0 * s).max(self.ink.width(&artist, Weight::Regular, 14.0 * s));
                 if let Some((cv, a)) = cv {
-                    self.cover(cv, a, &t, 44.0 * s, x + 10.0 * s, y + 10.0 * s);
+                    self.cover(cv, a, &t, 44.0 * s, 22.0 * s, x + 10.0 * s, y + 10.0 * s);
                     self.two_lines(cv, &title, &artist, s, x + 68.0 * s, mid, a);
-                    let time = if t.playing { t.at.elapsed().as_secs_f32() } else { 0.0 };
-                    for (i, base) in [0.4f32, 0.85, 0.55, 1.0, 0.35].into_iter().enumerate() {
-                        let move_ = if t.playing { 0.65 + 0.35 * (time * (5.0 + i as f32 * 0.9) + i as f32 * 1.7).sin() } else { 0.25 };
-                        let bh = (26.0 * base * move_).max(4.0) * s;
-                        cv.round(Rect::new(x + 96.0 * s + tw + i as f32 * 8.0 * s, mid - bh / 2.0, 4.0 * s, bh), 2.0 * s, Color::ACCENT.alpha(a));
-                    }
+                    self.wave(cv, a, &t, s, x + 96.0 * s + tw, mid, 26.0);
                 }
                 ((96.0 + 36.0 + 22.0) * s + tw, BAR * s)
             }
@@ -1014,30 +1039,51 @@ impl Shell {
         }
     }
 
-    fn cover(&mut self, cv: &mut Canvas, a: f32, t: &Track, size: f32, x: f32, y: f32) {
-        let px = size.round() as i32;
-        if self.art.as_ref().is_none_or(|i| i.size != px) {
-            // only pictures already on this computer, and not huge files
-            let file = t.art.strip_prefix("file://").filter(|f| std::fs::metadata(f).is_ok_and(|m| m.is_file() && m.len() < 4_000_000));
-            self.art = file.and_then(|f| Image::from_png(&std::fs::read(f).ok()?, px, true));
+    /// Bars that move with a playing song
+    #[allow(clippy::too_many_arguments)]
+    fn wave(&self, cv: &mut Canvas, a: f32, t: &Track, s: f32, x: f32, mid: f32, high: f32) {
+        let time = if t.playing { t.at.elapsed().as_secs_f32() } else { 0.0 };
+        for (i, base) in [0.4f32, 0.85, 0.55, 1.0, 0.35].into_iter().enumerate() {
+            let k = if t.playing { 0.65 + 0.35 * (time * (5.0 + i as f32 * 0.9) + i as f32 * 1.7).sin() } else { 0.25 };
+            let bh = (high * base * k).max(4.0) * s;
+            cv.round(Rect::new(x + i as f32 * 8.0 * s, mid - bh / 2.0, 4.0 * s, bh), 2.0 * s, Color::ACCENT.alpha(a));
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn cover(&mut self, cv: &mut Canvas, a: f32, t: &Track, size: f32, radius: f32, x: f32, y: f32) {
+        if self.art.is_none()
+            && let Some(f) = &self.art_file
+        {
+            // one copy, as large as the player needs it
+            let px = (76.0 * self.scale()).round() as i32;
+            match std::fs::metadata(f).is_ok_and(|m| m.is_file() && m.len() < 8_000_000).then(|| Photo::load(f, px, px)).flatten() {
+                Some(p) => self.art = Some(p),
+                // still on its way, or not a picture
+                None if t.art.starts_with("https:") => {}
+                None => self.art_file = None,
+            }
+        }
+        let old = cv.alpha;
+        cv.alpha *= a;
         match &self.art {
-            Some(i) => cv.image(i, x, y, a),
+            Some(p) => cv.photo(p, Rect::new(x.round(), y.round(), size.round(), size.round()), radius),
             None => {
                 let clip = cv.clip;
-                for n in 0..px {
+                for n in 0..size.round() as i32 {
                     let k = n as f32 / size;
                     let mix = |a: f32, b: f32| (a + (b - a) * k) as u8;
-                    cv.clip = Rect::new(clip.x.max(x), (y + n as f32).round(), size.min(clip.x + clip.w - x), 1.0);
-                    cv.round(Rect::new(x, y.round(), size, size), size / 2.0, Color(mix(242.0, 89.0), mix(140.0, 64.0), 127, a));
+                    cv.clip = Rect::new(clip.x.max(x), (y + n as f32).round(), size.min(clip.x + clip.w - x), 1.0).cut(clip);
+                    cv.round(Rect::new(x, y.round(), size, size), radius, Color(mix(242.0, 89.0), mix(140.0, 64.0), 127, 1.0));
                 }
                 cv.clip = clip;
             }
         }
+        cv.alpha = old;
     }
 
     fn music_open(&mut self, cv: &mut Canvas, a: f32, t: &Track, s: f32, r: Rect) {
-        self.cover(cv, a, t, 48.0 * s, r.x + 14.0 * s, r.y + 12.0 * s);
+        self.cover(cv, a, t, 48.0 * s, 24.0 * s, r.x + 14.0 * s, r.y + 12.0 * s);
         let (x, w) = (r.x + 78.0 * s, r.w - (78.0 + 18.0 + 90.0 + 16.0) * s);
         let title = self.ink.fit(&t.title, Weight::Semi, 17.0 * s, w);
         let tw = self.ink.text(cv, &title, Weight::Semi, 17.0 * s, x, r.y + 27.0 * s, Color::TEXT.alpha(a));
@@ -1058,7 +1104,7 @@ impl Shell {
 
     fn progress(&self, cv: &mut Canvas, a: f32, t: &Track, s: f32, line: Rect) {
         if t.length > 1.0 {
-            let gone = t.position + if t.playing { t.at.elapsed().as_secs_f32() } else { 0.0 };
+            let gone = t.gone();
             cv.round(line, 1.5 * s, Color::PALE.alpha(a));
             cv.round(Rect { w: line.w * (gone / t.length).clamp(0.0, 1.0), ..line }, 1.5 * s, Color::ACCENT.alpha(a));
         }
@@ -1078,6 +1124,7 @@ impl Shell {
                 self.close_panel();
             }
             Some(Hit::Menu) => self.toggle_panel(Kind::Menu),
+            Some(Hit::Clock) => self.toggle_panel(Kind::Day),
             Some(Hit::Right | Hit::Sound) => self.toggle_panel(Kind::Control),
             Some(Hit::Act(n)) => self.act([Act::Lock, Act::Restart, Act::Off, Act::Settings, Act::Sleep][n.min(4) as usize].clone()),
             Some(h @ (Hit::PlayPause | Hit::Next)) => {
@@ -1092,13 +1139,37 @@ impl Shell {
                         if note.opens { b.open(note.id) } else { b.closed(note.id, 2) }
                     }
                 } else {
-                    self.toggle_panel(Kind::Day);
+                    let music = matches!(self.view, View::Music | View::MusicOpen);
+                    self.toggle_panel(if music { Kind::Music } else { Kind::Day });
                 }
             }
             _ => {}
         }
         self.dirty = true;
     }
+}
+
+/// The file with the picture of a song. One from the internet is fetched beside us, over a safe connection only.
+fn art(url: &str) -> Option<std::path::PathBuf> {
+    if let Some(f) = url.strip_prefix("file://") {
+        return Some(crate::files::ops::decode(f));
+    }
+    if !url.starts_with("https://") || url.contains(char::is_whitespace) {
+        return None;
+    }
+    let file = std::path::PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?).join("yurt-song-picture");
+    let (to, url) = (file.clone(), url.to_string());
+    let _ = std::fs::remove_file(&file);
+    std::thread::spawn(move || {
+        let new = to.with_extension(format!("{:?}", std::thread::current().id()).replace(|c: char| !c.is_ascii_digit(), ""));
+        let ok = std::process::Command::new("curl").args(["-sfg", "-m", "15", "--proto", "=https", "--max-filesize", "4000000", "-o"]).arg(&new).arg(&url).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success());
+        if ok && std::fs::rename(&new, &to).is_ok() {
+            crate::control::tell("art");
+        } else {
+            let _ = std::fs::remove_file(&new);
+        }
+    });
+    Some(file)
 }
 
 impl HasWindows for Shell {

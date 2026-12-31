@@ -21,6 +21,9 @@ pub enum Act {
     Ground,
     Stop,
     Menu(Do),
+    /// The button with the ways to show a folder
+    Views,
+    Sort(Sort),
 }
 
 /// What the menu of the right mouse button offers.
@@ -40,6 +43,42 @@ pub enum Do {
     Empty,
     Extract,
     Compress,
+    Show(View),
+    Order(Sort),
+}
+
+/// How a folder is shown.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum View {
+    Large,
+    Small,
+    List,
+}
+const VIEWS: [(View, &str, &str, &str); 3] = [(View::Large, "large", "Large pictures", "Ctrl+1"), (View::Small, "small", "Small pictures", "Ctrl+2"), (View::List, "list", "List", "Ctrl+3")];
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Sort {
+    Name,
+    Date,
+    Size,
+    Kind,
+}
+const SORTS: [(Sort, &str, &str); 4] = [(Sort::Name, "name", "Name"), (Sort::Date, "date", "Date"), (Sort::Size, "size", "Size"), (Sort::Kind, "kind", "Kind")];
+
+/// The size of a tile and the way to the next one.
+struct Grid {
+    tile: (f32, f32),
+    step: (f32, f32),
+}
+impl View {
+    /// `wide` is all the room of a row.
+    fn grid(self, wide: f32) -> Grid {
+        match self {
+            View::Large => Grid { tile: TILE, step: (226.0, 206.0) },
+            View::Small => Grid { tile: (104.0, 67.0), step: (122.0, 120.0) },
+            View::List => Grid { tile: (wide, 40.0), step: (wide, 42.0) },
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -48,6 +87,8 @@ struct Item {
     name: String,
     dir: bool,
     size: u64,
+    /// Last change, in seconds since 1970
+    time: i64,
 }
 
 enum News {
@@ -96,6 +137,10 @@ pub struct Files {
     news: (Sender<News>, Receiver<News>),
     apps: Option<Vec<(apps::App, String)>>,
     cols: usize,
+    view: View,
+    sort: Sort,
+    /// The other way round
+    turned: bool,
 }
 
 /// Pictures that are on the screen and still missing. What was scrolled past is not in it any more.
@@ -130,7 +175,6 @@ impl Wanted {
 }
 
 const TILE: (f32, f32) = (206.0, 132.0);
-const STEP: (f32, f32) = (226.0, 206.0);
 
 /// Free and full size of the drive a path is on.
 pub fn space(p: &Path) -> Option<(u64, u64)> {
@@ -204,7 +248,38 @@ fn look(i: &Item) -> (&'static str, Color) {
     }
 }
 
+/// What kind of thing it is, in words.
+fn kind(i: &Item) -> &'static str {
+    match mime(&ending(&i.path)).split('/').next() {
+        _ if i.dir => "Folder",
+        _ if ops::is_archive(&i.name) => "Archive",
+        Some("image") => "Picture",
+        Some("audio") => "Song",
+        Some("video") => "Video",
+        Some("text") => "Text file",
+        _ if ending(&i.path) == "pdf" => "PDF",
+        _ if mime(&ending(&i.path)) != "application/octet-stream" => "Document",
+        _ => "File",
+    }
+}
+
+/// Folders stay first. Equal ones keep the order of their names.
+fn sort(v: &mut [Item], by: Sort, turned: bool) {
+    v.sort_by_cached_key(|i| natural(&apps::fold(&i.name)));
+    match by {
+        Sort::Name => {}
+        Sort::Date => v.sort_by_key(|i| std::cmp::Reverse(i.time)),
+        Sort::Size => v.sort_by_key(|i| std::cmp::Reverse(if i.dir { 0 } else { i.size })),
+        Sort::Kind => v.sort_by_cached_key(|i| (kind(i), ending(&i.path))),
+    }
+    if turned {
+        v.reverse();
+    }
+    v.sort_by_key(|i| !i.dir);
+}
+
 fn list(dir: &Path, hidden: bool) -> std::io::Result<Vec<Item>> {
+    use std::os::unix::fs::MetadataExt;
     let mut v: Vec<Item> = fs::read_dir(dir)?
         .flatten()
         .filter_map(|e| {
@@ -214,10 +289,10 @@ fn list(dir: &Path, hidden: bool) -> std::io::Result<Vec<Item>> {
             }
             // a link shows what it leads to
             let m = fs::metadata(e.path()).or_else(|_| e.metadata()).ok()?;
-            Some(Item { path: e.path(), name, dir: m.is_dir(), size: m.len() })
+            Some(Item { path: e.path(), name, dir: m.is_dir(), size: m.len(), time: m.mtime() })
         })
         .collect();
-    v.sort_by_cached_key(|i| (!i.dir, natural(&apps::fold(&i.name))));
+    sort(&mut v, Sort::Name, false);
     Ok(v)
 }
 
@@ -225,7 +300,7 @@ fn is_picture(p: &Path) -> bool {
     matches!(ending(p).as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif")
 }
 
-/// The pictures of a folder, in the order Files shows them.
+/// The pictures of a folder, by name.
 pub fn pictures(dir: &Path) -> Vec<PathBuf> {
     list(dir, false).unwrap_or_default().into_iter().filter(|i| !i.dir && is_picture(&i.path)).map(|i| i.path).collect()
 }
@@ -251,10 +326,15 @@ impl Files {
     pub fn new(wake: &Wake, _: &Lang, to: Option<PathBuf>) -> Self {
         let home = PathBuf::from(std::env::var("HOME").unwrap_or("/".into()));
         let news = channel();
+        let c = Config::load();
+        let order = c.order.trim_start_matches('-');
         let mut f = Files {
             at: home.clone(), home, trash: false, back: vec![], forward: vec![], items: vec![], seen_at: None, chosen: HashSet::new(), last: None, hidden: false,
             typing: Typing::No, input: String::new(), tail: String::new(), marked: false, offer: false, clip: None, menu: None, sure: false, message: None, counts: HashMap::new(), photos: HashMap::new(), want: None,
             drives: drives::list(), work: None, news, apps: None, cols: 4,
+            view: VIEWS.iter().find(|v| v.1 == c.files).map_or(View::Large, |v| v.0),
+            sort: SORTS.iter().find(|s| s.1 == order).map_or(Sort::Name, |s| s.0),
+            turned: c.order.starts_with('-'),
         };
         f.want = f.painter(wake);
         // a file opens its folder and is chosen
@@ -305,6 +385,7 @@ impl Files {
                 }
             }
         }
+        sort(&mut self.items, self.sort, self.turned);
         self.counts.clear();
         let there: HashSet<&PathBuf> = self.items.iter().map(|i| &i.path).collect();
         self.chosen.retain(|c| there.contains(c));
@@ -481,6 +562,20 @@ impl Files {
                 let list = if d == Do::Empty { self.items.iter().map(|i| i.path.clone()).collect() } else { mine };
                 self.work(cx, move |_| Self::each(list, |f| ops::erase(f).map(|_| None)));
             }
+            Do::Show(v) => {
+                self.view = v;
+                *cx.scroll = 0.0;
+                let _ = crate::config::save("files", VIEWS.iter().find(|x| x.0 == v).map_or("large", |x| x.1));
+            }
+            Do::Order(s) => {
+                // the same once more turns it round
+                self.turned = self.sort == s && !self.turned;
+                self.sort = s;
+                sort(&mut self.items, s, self.turned);
+                *cx.scroll = 0.0;
+                let name = SORTS.iter().find(|x| x.0 == s).map_or("name", |x| x.1);
+                let _ = crate::config::save("order", &format!("{}{name}", if self.turned { "-" } else { "" }));
+            }
             Do::Hidden => {
                 self.hidden = !self.hidden;
                 self.read();
@@ -560,9 +655,125 @@ impl Files {
         }
     }
 
-    fn item(&mut self, ui: &mut Ui<Act>, i: usize, x: f32, y: f32) {
+    fn note(&mut self, i: usize, l: &Lang) -> String {
         let it = &self.items[i];
-        let r = Rect::new(x, y, TILE.0, TILE.1);
+        if !it.dir {
+            return l.size(it.size);
+        }
+        let n = *self.counts.entry(it.path.clone()).or_insert_with(|| fs::read_dir(&it.path).map_or(0, |d| d.flatten().filter(|e| !e.file_name().as_encoded_bytes().starts_with(b".")).count()));
+        match n {
+            0 => l.t("Empty").to_string(),
+            1 => l.t("1 file").to_string(),
+            n => l.tn("{n} files", n),
+        }
+    }
+
+    /// The picture or the sign of a file.
+    fn face(&self, ui: &mut Ui<Act>, i: usize, r: Rect, radius: f32, sign: f32) {
+        let it = &self.items[i];
+        if is_picture(&it.path)
+            && !it.dir
+            && !self.photos.contains_key(&it.path)
+            && let Some(w) = &self.want
+        {
+            w.add(&it.path);
+        }
+        if let Some(Some(p)) = self.photos.get(&it.path) {
+            return ui.photo(p, r, radius);
+        }
+        let (icon, c) = look(it);
+        if self.view != View::List {
+            ui.round(r, radius, CARD);
+        }
+        ui.icon(icon, sign, r.x + (r.w - sign) / 2.0, r.y + (r.h - sign) / 2.0, c);
+    }
+
+    /// Where the columns of the list end: size, date, kind. What has no room is left out.
+    fn columns(r: Rect) -> [Option<f32>; 3] {
+        let end = r.x + r.w - 16.0;
+        [Some(end), (r.w > 520.0).then_some(end - 110.0), (r.w > 700.0).then_some(end - 330.0)]
+    }
+
+    fn row(&mut self, ui: &mut Ui<Act>, i: usize, r: Rect, now: &crate::system::Now) {
+        let l = ui.lang;
+        let (on, naming) = (self.chosen.contains(&self.items[i].path), self.typing == Typing::Name(self.items[i].path.clone()));
+        let cut = self.clip.as_ref().is_some_and(|c| c.0 && c.1.contains(&self.items[i].path));
+        let over = ui.hit(r, Act::Item(i));
+        if on || over {
+            ui.round(r, 14.0, if on { Color::ACCENT.alpha(0.28) } else { Color::TEXT.alpha(0.06) });
+        }
+        ui.cv.alpha = if cut { 0.45 } else { 1.0 };
+        let mid = r.y + r.h / 2.0;
+        self.face(ui, i, Rect::new(r.x + 10.0, mid - 13.0, 40.0, 26.0), 7.0, 24.0);
+        let [_, date, what] = Self::columns(r);
+        let start = r.x + 62.0;
+        let room = what.map_or(date.map_or(r.x + r.w - 130.0, |d| d - 150.0), |w| w - 120.0) - start - 16.0;
+        if naming {
+            ui.field_with(Rect::new(start - 14.0, r.y + 1.0, room, r.h - 2.0), None, &self.input, "", &self.tail, self.marked);
+        } else {
+            let name = ui.fit(&self.items[i].name, Weight::Medium, 16.0, room);
+            ui.text(&name, Weight::Medium, 16.0, start, mid, Color::TEXT);
+        }
+        let note = self.note(i, l);
+        ui.right(&note, Weight::Regular, 14.0, r.x + r.w - 16.0, mid, Color::SOFT);
+        let it = &self.items[i];
+        if let Some(end) = date {
+            let t = crate::system::local(it.time);
+            let when = if (t.year, t.month, t.day) == (now.year, now.month, now.day) { format!("{} {:02}:{:02}", l.t("Today"), t.hour, t.minute) } else { l.long_date(t.day, t.month, t.year) };
+            ui.text(&when, Weight::Regular, 14.0, end - 150.0, mid, Color::SOFT);
+        }
+        if let Some(at) = what {
+            let t = ui.fit(l.t(kind(it)), Weight::Regular, 14.0, 110.0);
+            ui.text(&t, Weight::Regular, 14.0, at - 60.0, mid, Color::SOFT);
+        }
+        ui.cv.alpha = 1.0;
+    }
+
+    /// The names of the columns; a click sorts.
+    fn titles(&self, ui: &mut Ui<Act>, r: Rect) {
+        let l = ui.lang;
+        let [size, date, what] = Self::columns(r);
+        let all = [(Sort::Name, Some(r.x + 62.0), false), (Sort::Kind, what.map(|x| x - 60.0), false), (Sort::Date, date.map(|x| x - 150.0), false), (Sort::Size, size, true)];
+        for (s, x, right) in all {
+            let (Some(x), Some(name)) = (x, SORTS.iter().find(|a| a.0 == s).map(|a| l.t(a.2))) else { continue };
+            let on = self.sort == s;
+            let w = ui.width(name, Weight::Semi, 13.0);
+            let x = if right { x - w } else { x };
+            let b = Rect::new(x - 10.0, r.y, w + 20.0 + if on { 16.0 } else { 0.0 }, r.h);
+            let b = if on && right { Rect { x: b.x - 16.0, ..b } } else { b };
+            if ui.hit(b, Act::Sort(s)) {
+                ui.round(b, r.h / 2.0, Color::TEXT.alpha(0.06));
+            }
+            ui.text(name, Weight::Semi, 13.0, x, r.y + r.h / 2.0, if on { Color::TEXT } else { Color::SOFT });
+            if on {
+                // the arrow points to where the larger ones are
+                let up = self.turned == matches!(s, Sort::Name | Sort::Kind);
+                ui.icon(if up { icons::UP } else { icons::DOWN }, 13.0, if right { x - 17.0 } else { x + w + 4.0 }, r.y + r.h / 2.0 - 6.5, Color::ACCENT);
+            }
+        }
+    }
+
+    fn small(&mut self, ui: &mut Ui<Act>, i: usize, r: Rect) {
+        let it = &self.items[i];
+        let (on, naming) = (self.chosen.contains(&it.path), self.typing == Typing::Name(it.path.clone()));
+        let cut = self.clip.as_ref().is_some_and(|c| c.0 && c.1.contains(&it.path));
+        let over = ui.hit(Rect { h: 104.0, ..r }, Act::Item(i));
+        if on || over {
+            ui.round(Rect::new(r.x - 6.0, r.y - 6.0, r.w + 12.0, 114.0), 18.0, if on { Color::ACCENT.alpha(0.28) } else { Color::TEXT.alpha(0.06) });
+        }
+        ui.cv.alpha = if cut { 0.45 } else { 1.0 };
+        self.face(ui, i, r, 14.0, 30.0);
+        if naming {
+            ui.field_with(Rect::new(r.x - 4.0, r.y + 70.0, r.w + 8.0, 34.0), None, &self.input, "", &self.tail, self.marked);
+        } else {
+            ui.centre(&self.items[i].name, Weight::Medium, 14.0, Rect::new(r.x, r.y + 74.0, r.w, 26.0), Color::TEXT);
+        }
+        ui.cv.alpha = 1.0;
+    }
+
+    fn large(&mut self, ui: &mut Ui<Act>, i: usize, r: Rect) {
+        let (x, y) = (r.x, r.y);
+        let it = &self.items[i];
         let on = self.chosen.contains(&it.path);
         let cut = self.clip.as_ref().is_some_and(|c| c.0 && c.1.contains(&it.path));
         let over = ui.hit(Rect { h: 192.0, ..r }, Act::Item(i));
@@ -570,36 +781,14 @@ impl Files {
             ui.round(Rect::new(x - 6.0, y - 6.0, TILE.0 + 12.0, 204.0), 24.0, if on { Color::ACCENT.alpha(0.28) } else { Color::TEXT.alpha(0.06) });
         }
         ui.cv.alpha = if cut { 0.45 } else { 1.0 };
-        let picture = is_picture(&it.path) && !it.dir;
-        if picture
-            && !self.photos.contains_key(&it.path)
-            && let Some(w) = &self.want
-        {
-            w.add(&it.path);
-        }
-        if let Some(Some(p)) = self.photos.get(&it.path) {
-            ui.photo(p, r, 20.0);
-        } else {
-            let (icon, c) = look(it);
-            ui.round(r, 20.0, CARD);
-            ui.icon(icon, 46.0, x + 80.0, y + 43.0, c);
-        }
+        self.face(ui, i, r, 20.0, 46.0);
         let l = ui.lang;
         if self.typing == Typing::Name(it.path.clone()) {
             ui.field_with(Rect::new(x - 4.0, y + 138.0, TILE.0 + 8.0, 40.0), None, &self.input, "", &self.tail, self.marked);
         } else {
             let name = ui.fit(&it.name, Weight::Semi, 16.0, TILE.0 - 12.0);
             ui.text(&name, Weight::Semi, 16.0, x + 6.0, y + 152.0, Color::TEXT);
-            let note = if it.dir {
-                let n = *self.counts.entry(it.path.clone()).or_insert_with(|| fs::read_dir(&it.path).map_or(0, |d| d.flatten().filter(|e| !e.file_name().as_encoded_bytes().starts_with(b".")).count()));
-                match n {
-                    0 => l.t("Empty").to_string(),
-                    1 => l.t("1 file").to_string(),
-                    n => l.tn("{n} files", n),
-                }
-            } else {
-                l.size(it.size)
-            };
+            let note = self.note(i, l);
             ui.text(&note, Weight::Regular, 14.0, x + 6.0, y + 174.0, Color::SOFT);
         }
         ui.cv.alpha = 1.0;
@@ -635,9 +824,25 @@ impl Files {
                 Do::Restore => (l.t("Put back"), ""),
                 Do::Erase => (l.t("Delete for good"), ""),
                 Do::Empty => (l.t("Empty the trash"), ""),
+                Do::Show(v) => VIEWS.iter().find(|x| x.0 == *v).map_or(("", ""), |x| (l.t(x.2), x.3)),
+                Do::Order(s) => SORTS.iter().find(|x| x.0 == *s).map_or(("", ""), |x| (l.t(x.2), "")),
             };
             let c = if matches!(d, Do::Erase | Do::Empty) { Color::ACCENT } else { Color::TEXT };
-            ui.text(t, Weight::Medium, 16.0, b.x + 14.0, b.y + 20.0, c);
+            let sign = match d {
+                Do::Show(View::Large) => Some((icons::TILES, *d == Do::Show(self.view))),
+                Do::Show(View::Small) => Some((icons::GRID, *d == Do::Show(self.view))),
+                Do::Show(View::List) => Some((icons::LIST, *d == Do::Show(self.view))),
+                Do::Order(s) if self.sort == *s => Some((if self.turned == matches!(s, Sort::Name | Sort::Kind) { icons::UP } else { icons::DOWN }, true)),
+                Do::Order(_) => Some(("", false)),
+                _ => None,
+            };
+            if let Some((icon, on)) = sign {
+                ui.icon(icon, 18.0, b.x + 14.0, b.y + 11.0, if on { Color::ACCENT } else { Color::SOFT });
+            }
+            if *d == Do::Order(Sort::Name) {
+                ui.round(Rect::new(b.x + 14.0, b.y - 0.5, b.w - 28.0, 1.0), 0.0, Color::PALE);
+            }
+            ui.text(t, Weight::Medium, 16.0, b.x + if sign.is_some() { 44.0 } else { 14.0 }, b.y + 20.0, c);
             ui.right(keys, Weight::Regular, 13.0, b.x + b.w - 12.0, b.y + 20.0, Color::SOFT);
         }
     }
@@ -720,11 +925,21 @@ impl App for Files {
             ui.icon(icon, 20.0, b.x + 8.0, b.y + 8.0, if on { Color::TEXT } else { Color::PALE });
         }
         let find = Rect::new(right - 36.0, mid - 18.0, 36.0, 36.0);
-        let add = Rect::new(right - 78.0, mid - 18.0, 36.0, 36.0);
+        let views = Rect::new(right - 78.0, mid - 18.0, 36.0, 36.0);
+        let add = Rect::new(right - 120.0, mid - 18.0, 36.0, 36.0);
         if ui.hit(find, Act::Find) {
             ui.round(find, 18.0, Color::PALE);
         }
         ui.icon(icons::SEARCH, 18.0, find.x + 9.0, find.y + 9.0, if self.typing == Typing::Find { Color::ACCENT } else { Color::TEXT });
+        if ui.hit(views, Act::Views) {
+            ui.round(views, 18.0, Color::PALE);
+        }
+        let sign = match self.view {
+            View::Large => icons::TILES,
+            View::Small => icons::GRID,
+            View::List => icons::LIST,
+        };
+        ui.icon(sign, 18.0, views.x + 9.0, views.y + 9.0, Color::TEXT);
         if !self.trash {
             if ui.hit(add, Act::NewFolder) {
                 ui.round(add, 18.0, Color::PALE);
@@ -747,17 +962,29 @@ impl App for Files {
             ui.text(&t, Weight::Semi, 21.0, x + 80.0, mid, Color::TEXT);
         }
 
-        let (top, low) = (80.0, if self.message.is_some() || self.work.is_some() { 64.0 } else { 0.0 });
+        let head = self.head();
+        let wide = ui.w - x - 20.0;
+        if head > 0.0 {
+            self.titles(ui, Rect::new(x - 8.0, 74.0, wide + 8.0, 28.0));
+        }
+        let (top, low) = (80.0 + head, if self.message.is_some() || self.work.is_some() { 64.0 } else { 0.0 });
         let view = Rect::new(236.0, top, ui.w - 240.0, ui.h - top - 14.0 - low);
         ui.clip(Some(view));
         ui.hit(view, Act::Ground);
         let shown = self.shown();
-        self.cols = (((ui.w - x - 20.0 + STEP.0 - TILE.0) / STEP.0).floor() as usize).max(1);
-        let from = top + 10.0 - ui.scroll / ui.s;
+        let g = self.view.grid(wide + 8.0);
+        self.cols = (((wide + 8.5 + g.step.0 - g.tile.0) / g.step.0).floor() as usize).max(1);
+        let now = crate::system::now();
+        let from = top + if head > 0.0 { 2.0 } else { 10.0 } - ui.scroll / ui.s;
         for (n, i) in shown.iter().enumerate() {
-            let y = from + (n / self.cols) as f32 * STEP.1;
-            if y + STEP.1 > top && y < top + view.h {
-                self.item(ui, *i, x + (n % self.cols) as f32 * STEP.0, y);
+            let y = from + (n / self.cols) as f32 * g.step.1;
+            if y + g.step.1 > top && y < top + view.h {
+                let r = Rect::new(x + (n % self.cols) as f32 * g.step.0, y, g.tile.0, g.tile.1);
+                match self.view {
+                    View::Large => self.large(ui, *i, r),
+                    View::Small => self.small(ui, *i, r),
+                    View::List => self.row(ui, *i, Rect { x: x - 8.0, ..r }, &now),
+                }
             }
         }
         if shown.is_empty() {
@@ -765,7 +992,7 @@ impl App for Files {
             ui.centre(t, Weight::Medium, 18.0, view, Color::SOFT);
         }
         ui.clip(None);
-        ui.deepest = (shown.len().div_ceil(self.cols) as f32 * STEP.1 + 14.0 - view.h) * ui.s;
+        ui.deepest = (shown.len().div_ceil(self.cols) as f32 * g.step.1 + 14.0 - view.h) * ui.s;
 
         if low > 0.0 {
             let r = Rect::new(x, ui.h - 62.0, ui.w - x - 24.0, 48.0);
@@ -854,6 +1081,12 @@ impl App for Files {
                 }
             }
             Act::Menu(d) => self.run(d, cx),
+            Act::Sort(s) => self.run(Do::Order(s), cx),
+            Act::Views if menu => {}
+            Act::Views => {
+                let all = VIEWS.iter().map(|v| Do::Show(v.0)).chain(SORTS.iter().map(|s| Do::Order(s.0))).collect();
+                self.menu = Some(((cx.mouse.0 - 210.0 * cx.scale, 66.0 * cx.scale), all));
+            }
         }
     }
 
@@ -931,6 +1164,9 @@ impl App for Files {
             Keysym::x if ctrl => self.run(Do::Cut, cx),
             Keysym::c if ctrl => self.run(Do::Copy, cx),
             Keysym::v if ctrl => self.run(Do::Paste, cx),
+            Keysym::_1 if ctrl => self.run(Do::Show(View::Large), cx),
+            Keysym::_2 if ctrl => self.run(Do::Show(View::Small), cx),
+            Keysym::_3 if ctrl => self.run(Do::Show(View::List), cx),
             Keysym::h if ctrl => self.run(Do::Hidden, cx),
             Keysym::f if ctrl => self.act(Act::Find, cx),
             Keysym::a if ctrl => self.chosen = self.shown().into_iter().map(|i| self.items[i].path.clone()).collect(),
@@ -960,8 +1196,9 @@ impl App for Files {
                 if let Some(i) = shown.get(to) {
                     self.last = Some(self.items[*i].path.clone());
                     self.chosen = self.last.iter().cloned().collect();
-                    let row = (to / self.cols) as f32 * STEP.1 * cx.scale;
-                    *cx.scroll = cx.scroll.clamp((row + (STEP.1 + 14.0) * cx.scale - cx.height + 94.0 * cx.scale).max(0.0).min(row), row);
+                    let step = self.view.grid(1.0).step.1;
+                    let row = (to / self.cols) as f32 * step * cx.scale;
+                    *cx.scroll = cx.scroll.clamp((row + (step + 14.0 + 94.0 + self.head()) * cx.scale - cx.height).max(0.0).min(row), row);
                 }
             }
             // typing searches, as in the menu
@@ -976,6 +1213,11 @@ impl App for Files {
 }
 
 impl Files {
+    /// The room for the names of the columns.
+    fn head(&self) -> f32 {
+        if self.view == View::List { 26.0 } else { 0.0 }
+    }
+
     fn beside(&self, cx: &Cx, f: impl FnOnce() -> News + Send + 'static) {
         let (tx, Some(wake)) = (self.news.0.clone(), cx.wake.copy()) else { return };
         std::thread::spawn(move || {
@@ -999,6 +1241,17 @@ mod tests {
         w.done(Path::new("a"));
         w.add(Path::new("a"));
         assert_eq!(w.next().unwrap(), Path::new("a"));
+    }
+    #[test]
+    fn sorting() {
+        let it = |n: &str, dir, size, time| Item { path: format!("/{n}").into(), name: n.into(), dir, size, time };
+        let mut v = vec![it("b.txt", false, 5, 1), it("a.mp3", false, 9, 2), it("z", true, 4096, 0), it("c.txt", false, 1, 3)];
+        let mut names = |by, turned| {
+            sort(&mut v, by, turned);
+            v.iter().map(|i| &i.name[..1]).collect::<String>()
+        };
+        assert_eq!((names(Sort::Name, false), names(Sort::Name, true)), ("zabc".into(), "zcba".into()));
+        assert_eq!((names(Sort::Date, false), names(Sort::Size, false), names(Sort::Size, true), names(Sort::Kind, false)), ("zcab".into(), "zabc".into(), "zcba".into(), "zabc".into()));
     }
     #[test]
     fn order_and_types() {

@@ -435,7 +435,7 @@ impl App for Settings {
                 let (mid, next) = line(ui, y, l.t("Motion"), l.t("Choose Reduced if the desktop stutters"), 260.0);
                 ui.choice(&[(l.t("Full"), Act::Set("motion", "full")), (l.t("Reduced"), Act::Set("motion", "reduced"))], c.reduced_motion as usize, right, mid);
                 y = next;
-                let (mid, next) = line(ui, y, l.t("Size"), l.t("Texts and buttons of the desktop"), 300.0);
+                let (mid, next) = line(ui, y, l.t("Text size"), l.t("Texts and buttons of the desktop"), 300.0);
                 let n = if c.size < 1.0 { 0 } else if c.size > 1.0 { 2 } else { 1 };
                 ui.choice(&[(l.t("Small"), Act::Set("size", "small")), (l.t("Normal"), Act::Set("size", "normal")), (l.t("Large"), Act::Set("size", "large"))], n, right, mid);
                 y = next;

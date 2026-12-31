@@ -310,7 +310,7 @@ fn encode(p: &Path) -> String {
     p.as_os_str().as_bytes().iter().map(|b| if b.is_ascii_alphanumeric() || b"/-_.~".contains(b) { (*b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 
-fn decode(t: &str) -> PathBuf {
+pub fn decode(t: &str) -> PathBuf {
     let b = t.as_bytes();
     let (mut out, mut i) = (vec![], 0);
     while i < b.len() {

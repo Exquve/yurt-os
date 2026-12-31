@@ -136,9 +136,15 @@ pub struct Now {
 }
 
 pub fn now() -> Now {
+    // SAFETY: a plain system call that returns the time.
+    local(unsafe { libc::time(std::ptr::null_mut()) })
+}
+
+/// Seconds since 1970 as a date and time here.
+pub fn local(t: i64) -> Now {
     // SAFETY: both structures live on this stack and localtime_r only fills in `tm`.
     let tm = unsafe {
-        let (t, mut tm) = (libc::time(std::ptr::null_mut()), std::mem::zeroed::<libc::tm>());
+        let mut tm = std::mem::zeroed::<libc::tm>();
         libc::localtime_r(&t, &mut tm);
         tm
     };

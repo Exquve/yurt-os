@@ -10,6 +10,13 @@ pub enum Kind {
     Menu,
     Control,
     Day,
+    Music,
+}
+impl Kind {
+    /// Panels that are the pill itself, grown
+    pub fn pill(self) -> bool {
+        matches!(self, Kind::Day | Kind::Music)
+    }
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -34,6 +41,13 @@ pub enum Act {
     Clear,
     PlayPause,
     Next,
+    Previous,
+    Shuffle,
+    Repeat,
+    Heart,
+    Seek,
+    /// From the day panel to the player
+    Player,
 }
 
 pub struct Panel {
@@ -67,6 +81,7 @@ pub struct Panel {
 const MENU_W: f32 = 640.0;
 pub const CONTROL_W: f32 = 400.0;
 const DAY_W: f32 = 560.0;
+const MUSIC_W: f32 = 440.0;
 const CELL_H: f32 = 125.0;
 const ROW: f32 = CELL_H + 12.0;
 
@@ -105,6 +120,10 @@ impl Shell {
                 if let Some((_, now, max)) = system::light("/sys") {
                     self.light_x.jump(now as f32 / max as f32);
                 }
+            }
+            Kind::Music => {
+                self.bus.iter_mut().for_each(|b| b.refresh());
+                self.loved = self.track.as_ref().and_then(|t| loved(&t.url));
             }
             // everything is in the list now
             Kind::Day => {
@@ -165,7 +184,12 @@ impl Shell {
 
     /// Sizes the bar's own parts take while a panel is open.
     pub(super) fn grown_pill(&mut self, s: f32) -> Option<(f32, f32)> {
-        (self.is_open(Kind::Day) && self.panel.as_ref().is_some_and(|p| p.ready)).then(|| (DAY_W * s, self.day(None, s, Rect::default())))
+        let kind = self.panel.as_ref().filter(|p| p.ready && !p.closing).map(|p| p.kind)?;
+        match kind {
+            Kind::Day => Some((DAY_W * s, self.day(None, s, Rect::default()))),
+            Kind::Music => Some((MUSIC_W * s, 226.0 * s)),
+            _ => None,
+        }
     }
 
     pub(super) fn step_panel(&mut self, dt: Duration, reduced: bool) {
@@ -206,12 +230,17 @@ impl Shell {
         match kind {
             Kind::Menu => self.menu(&mut cv, s, left, top, show),
             Kind::Control => self.control(&mut cv, s, right, top, show),
-            Kind::Day => {
+            Kind::Day | Kind::Music => {
                 cv.glass(pill, (BAR / 2.0 + 12.0 * show) * s, s);
                 cv.clip = pill;
                 cv.alpha = (show * 1.6 - 0.6).max(0.0);
-                let full = Rect::new(pill.x + (pill.w - DAY_W * s) / 2.0, pill.y, DAY_W * s, pill.h);
-                self.day(Some(&mut cv), s, full);
+                let wide = if kind == Kind::Day { DAY_W } else { MUSIC_W } * s;
+                let full = Rect::new(pill.x + (pill.w - wide) / 2.0, pill.y, wide, pill.h);
+                if kind == Kind::Day {
+                    self.day(Some(&mut cv), s, full);
+                } else {
+                    self.player(&mut cv, s, full);
+                }
                 // what the pill shows otherwise, on its way out or back in
                 if show < 0.4 {
                     cv.alpha = 1.0;
@@ -640,7 +669,11 @@ impl Shell {
         }
         if let Some(t) = music {
             let my = y + music_y * s;
-            self.cover(cv, 1.0, &t, 52.0 * s, x, my);
+            let song = Rect::new(x - 8.0 * s, my - 6.0 * s, r.w - (44.0 + 100.0) * s, 64.0 * s);
+            if self.hit(song, cv.clip, Act::Player) {
+                cv.round(song, 32.0 * s, Color::PALE.alpha(0.3));
+            }
+            self.cover(cv, 1.0, &t, 52.0 * s, 26.0 * s, x, my);
             let (tx, w) = (x + 66.0 * s, r.w - (60.0 + 66.0 + 100.0) * s);
             let title = self.ink.fit(&t.title, Weight::Semi, 17.0 * s, w);
             let tw = self.ink.text(cv, &title, Weight::Semi, 17.0 * s, tx, my + 17.0 * s, Color::TEXT);
@@ -689,6 +722,81 @@ impl Shell {
         total
     }
 
+    // ---- player ----
+
+    /// The song, how far it is, and everything its player can do.
+    fn player(&mut self, cv: &mut Canvas, s: f32, r: Rect) {
+        let Some(t) = self.track.clone() else { return };
+        let (x, y, w) = (r.x + 20.0 * s, r.y + 20.0 * s, r.w - 40.0 * s);
+        self.cover(cv, 1.0, &t, 76.0 * s, 22.0 * s, x, y);
+        let mid = y + 38.0 * s;
+        self.wave(cv, 1.0, &t, s, x + w - 38.0 * s, mid, 30.0);
+        let mut room = w - (92.0 + 38.0 + 16.0) * s;
+        if let Some(on) = self.loved {
+            let b = Rect::new(x + w - (38.0 + 12.0 + 44.0) * s, mid - 22.0 * s, 44.0 * s, 44.0 * s);
+            let over = self.hit(b, cv.clip, Act::Heart);
+            if over {
+                cv.round(b, 22.0 * s, Color::PALE.alpha(0.6));
+            }
+            let c = if on { Color::ACCENT } else { Color::TEXT };
+            if on {
+                self.ink.solid(cv, icons::HEART, 24.0 * s, b.x + 10.0 * s, b.y + 10.0 * s, c);
+            }
+            self.ink.icon(cv, icons::HEART, 24.0 * s, b.x + 10.0 * s, b.y + 10.0 * s, c);
+            room -= 52.0 * s;
+        }
+        let title = self.ink.fit(&t.title, Weight::Semi, 21.0 * s, room);
+        let artist = self.ink.fit(&t.artist, Weight::Regular, 16.0 * s, room);
+        let up = if artist.is_empty() { 0.0 } else { 13.0 * s };
+        self.ink.text(cv, &title, Weight::Semi, 21.0 * s, x + 92.0 * s, mid - up, Color::TEXT);
+        self.ink.text(cv, &artist, Weight::Regular, 16.0 * s, x + 92.0 * s, mid + 15.0 * s, Color::SOFT);
+        let ty = y + 105.0 * s;
+        if t.length > 1.0 {
+            let gone = t.gone().min(t.length);
+            let clock = |v: f32| if v >= 3600.0 { format!("{}:{:02}:{:02}", v as u32 / 3600, v as u32 / 60 % 60, v as u32 % 60) } else { format!("{}:{:02}", v as u32 / 60, v as u32 % 60) };
+            let (a, b) = (clock(gone), clock(t.length));
+            let end = self.ink.width(&b, Weight::Medium, 14.0 * s);
+            let side = end.max(30.0 * s) + 12.0 * s;
+            self.ink.text(cv, &a, Weight::Medium, 14.0 * s, x, ty, Color::SOFT);
+            self.ink.text(cv, &b, Weight::Medium, 14.0 * s, x + w - end, ty, Color::SOFT);
+            let line = Rect::new(x + side, ty - 2.0 * s, w - 2.0 * side, 4.0 * s);
+            let over = t.seek && self.hit(Rect::new(line.x - 10.0 * s, ty - 14.0 * s, line.w + 20.0 * s, 28.0 * s), cv.clip, Act::Seek);
+            cv.round(line, 2.0 * s, Color::PALE);
+            let done = line.w * gone / t.length;
+            cv.round(Rect { w: done, ..line }, 2.0 * s, Color::ACCENT);
+            if over {
+                cv.round(Rect::new(line.x + done - 7.0 * s, ty - 7.0 * s, 14.0 * s, 14.0 * s), 7.0 * s, Color::TEXT);
+            }
+        }
+        // what the player does not offer is not shown; the middle stays in the middle
+        let by = y + 157.0 * s;
+        let play = if t.playing { icons::PAUSE } else { icons::PLAY };
+        let all = [
+            (t.shuffle.is_some(), icons::SHUFFLE, 24.0, Act::Shuffle, t.shuffle == Some(true), false),
+            (true, icons::PREVIOUS, 28.0, Act::Previous, false, true),
+            (true, play, 40.0, Act::PlayPause, false, true),
+            (true, icons::NEXT, 28.0, Act::Next, false, true),
+            (t.repeat.is_some(), icons::REPEAT, 24.0, Act::Repeat, t.repeat.is_some_and(|n| n > 0), false),
+        ];
+        for (i, (there, icon, size, act, on, solid)) in all.into_iter().enumerate().filter(|a| a.1.0) {
+            let side = if i == 2 { 60.0 } else { 48.0 } * s;
+            let cx = x + 24.0 * s + (w - 48.0 * s) * i as f32 / 4.0;
+            let b = Rect::new(cx - side / 2.0, by - side / 2.0, side, side);
+            // these two only turn pale, or the row would hang to one side
+            let off = act == Act::Previous && !t.previous || act == Act::Next && !t.next;
+            if there && !off && self.hit(b, cv.clip, act.clone()) {
+                cv.round(b, side / 2.0, Color::PALE.alpha(0.6));
+            }
+            let (ix, iy) = (cx - size / 2.0 * s, by - size / 2.0 * s);
+            let c = if on { Color::ACCENT } else if off { Color::PALE } else if solid { Color::TEXT } else { Color::SOFT };
+            if solid { self.ink.solid(cv, icon, size * s, ix, iy, c) } else { self.ink.icon(cv, icon, size * s, ix, iy, c) }
+            if act == Act::Repeat && t.repeat == Some(2) {
+                let w = self.ink.width("1", Weight::Semi, 11.0 * s);
+                self.ink.text(cv, "1", Weight::Semi, 11.0 * s, cx - w / 2.0, by, c);
+            }
+        }
+    }
+
     // ---- input ----
 
     /// Mouse on the panel's surface. `true` when the bar below should handle it instead.
@@ -708,7 +816,9 @@ impl Shell {
             }
             PointerEventKind::Press { button: 0x110, .. } => {
                 if let Some(a) = act {
-                    if matches!(a, Act::Volume | Act::Light) {
+                    if a == Act::Seek {
+                        self.seek(x);
+                    } else if matches!(a, Act::Volume | Act::Light) {
                         p.drag = Some(a);
                         self.slide(x);
                     } else {
@@ -716,7 +826,7 @@ impl Shell {
                     }
                 } else if !inside {
                     let on_bar = self.over().is_some();
-                    if !on_bar || self.panel.as_ref().is_some_and(|p| p.kind == Kind::Day) {
+                    if !on_bar || self.panel.as_ref().is_some_and(|p| p.kind.pill()) {
                         self.close_panel();
                     }
                     return on_bar;
@@ -744,6 +854,17 @@ impl Shell {
             _ => {}
         }
         !inside
+    }
+
+    fn seek(&mut self, x: f32) {
+        let s = self.scale();
+        let Some(r) = self.panel.as_ref().and_then(|p| p.hits.iter().find(|h| h.1 == Act::Seek)).map(|h| h.0) else { return };
+        let to = ((x - r.x - 10.0 * s) / (r.w - 20.0 * s)).clamp(0.0, 1.0);
+        if let (Some(t), Some(b)) = (&mut self.track, &mut self.bus) {
+            (t.position, t.at) = (to * t.length, Instant::now());
+            b.seek(t.position);
+            self.dirty = true;
+        }
     }
 
     fn slide(&mut self, x: f32) {
@@ -855,12 +976,23 @@ impl Shell {
                 }
             }
             Act::Clear => self.past.clear(),
-            Act::PlayPause | Act::Next => {
-                if let Some(b) = &mut self.bus {
-                    b.control(if a == Act::Next { "Next" } else { "PlayPause" });
+            Act::PlayPause | Act::Next | Act::Previous | Act::Shuffle | Act::Repeat => {
+                let Some(b) = &mut self.bus else { return };
+                match a {
+                    Act::Shuffle => b.shuffle(),
+                    Act::Repeat => b.repeat(),
+                    Act::Next => b.control("Next"),
+                    Act::Previous => b.control("Previous"),
+                    _ => b.control("PlayPause"),
                 }
             }
-            Act::Volume | Act::Light => {}
+            Act::Heart => {
+                if let (Some(t), Some(on)) = (&self.track, self.loved) {
+                    self.loved = love(&t.url, !on).or(self.loved);
+                }
+            }
+            Act::Player => self.toggle_panel(Kind::Music),
+            Act::Volume | Act::Light | Act::Seek => {}
         }
     }
 
@@ -906,6 +1038,15 @@ impl Shell {
     fn key(&mut self, sym: Keysym, text: &str) {
         self.dirty = true;
         let s = self.scale();
+        let Some(p) = &mut self.panel else { return };
+        if p.kind == Kind::Music {
+            match sym {
+                Keysym::space => return self.act(Act::PlayPause),
+                Keysym::Left => return self.act(Act::Previous),
+                Keysym::Right => return self.act(Act::Next),
+                _ => {}
+            }
+        }
         let Some(p) = &mut self.panel else { return };
         let typing = p.kind == Kind::Menu || p.ask.is_some();
         let before = p.input.clone();
@@ -978,6 +1119,39 @@ fn join(a: Rect, b: Rect) -> Rect {
     }
     let (x, y) = (a.x.min(b.x), a.y.min(b.y));
     Rect::new(x, y, (a.x + a.w).max(b.x + b.w) - x, (a.y + a.h).max(b.y + b.h) - y)
+}
+
+/// The list of favourite songs, an ordinary playlist that every player opens.
+fn favourites() -> Option<std::path::PathBuf> {
+    let home = std::path::PathBuf::from(std::env::var_os("HOME")?);
+    let dir = ["Music", "Müzik"].iter().map(|d| home.join(d)).find(|d| d.is_dir()).unwrap_or(home.join("Music"));
+    Some(dir.join("Favourites.m3u"))
+}
+
+/// Is this song a favourite? Nothing for songs that are not files of this computer.
+pub fn loved(url: &str) -> Option<bool> {
+    let file = song(url)?;
+    Some(std::fs::read_to_string(favourites()?).is_ok_and(|t| t.lines().any(|l| l == file)))
+}
+
+fn song(url: &str) -> Option<String> {
+    let file = crate::files::ops::decode(url.strip_prefix("file://")?);
+    let file = file.to_str().filter(|f| f.starts_with('/') && !f.contains('\n'))?;
+    Some(file.to_string())
+}
+
+fn love(url: &str, on: bool) -> Option<bool> {
+    let (file, list) = (song(url)?, favourites()?);
+    let old = std::fs::read_to_string(&list).unwrap_or("#EXTM3U\n".into());
+    let mut lines: Vec<&str> = old.lines().filter(|l| *l != file).collect();
+    if on {
+        lines.push(&file);
+    }
+    std::fs::create_dir_all(list.parent()?).ok()?;
+    let new = list.with_extension("m3u.new");
+    std::fs::write(&new, lines.join("\n") + "\n").ok()?;
+    std::fs::rename(new, list).ok()?;
+    Some(on)
 }
 
 impl KeyboardHandler for Shell {
