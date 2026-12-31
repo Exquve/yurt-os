@@ -26,8 +26,6 @@ pub enum Act {
     /// A place in the list of the menu
     Choose(usize),
     Focus,
-    Shot,
-    Blue,
     /// More or fewer minutes for the timer
     Minutes(i32),
     Begin,
@@ -94,8 +92,6 @@ pub struct Panel {
     /// The language with all texts, only while a panel is open
     pub words: Lang,
     pub user: String,
-    blue: Option<bool>,
-    shots: bool,
     todo: bool,
     pub scroll: Spring,
     pub power: bool,
@@ -133,7 +129,7 @@ impl Shell {
         let mut p = Panel {
             kind, layer, pool, ready: false, size: (0, 0), show: Spring::at(0.0), closing: false, height: Spring::at(0.0), fresh: true,
             hits: vec![], cards: vec![], drawn: Rect::default(), hover: None, drag: None, apps: vec![], list: List::default(), input: String::new(), pick: 0, follow: false, seen: 0.0,
-            things: vec![], finder: None, looked: false, browser: false, words: Lang::load_apps(&self.config.language), user: super::menu::user(), blue: None, shots: false, todo: false,
+            things: vec![], finder: None, looked: false, browser: false, words: Lang::load_apps(&self.config.language), user: super::menu::user(), todo: false,
             scroll: Spring::at(0.0), power: false, confirm: None, wifi: None, wifi_page: false, ask: None, month: false,
         };
         p.show.to(1.0);
@@ -142,8 +138,6 @@ impl Shell {
                 p.apps = apps::all(&self.config.language).into_iter().map(|a| (a, [None, None])).collect();
             }
             Kind::Control => {
-                p.blue = system::bluetooth("/sys");
-                p.shots = crate::modules::here("screenshots");
                 p.wifi = matches!(self.net, Net::Wifi(_) | Net::WifiOff | Net::Cable).then(Wifi::connect).flatten();
                 if let Some((_, now, max)) = system::light("/sys") {
                     self.light_x.jump(now as f32 / max as f32);
@@ -362,94 +356,65 @@ impl Shell {
             r
         };
         let light = system::light("/sys").is_some();
-        let bars = if light { 44.0 + 8.0 } else { 0.0 } + 44.0;
+        let r = card(self, cv, if light { 104.0 } else { 64.0 });
+        self.slider(cv, s, r, 32.0, false);
+        if light {
+            self.slider(cv, s, r, 72.0, true);
+        }
+        cv.clip = whole;
         if wifi_page {
-            let r = card(self, cv, bars + 28.0);
-            self.sliders(cv, s, r, r.y + 14.0 * s, light);
-            cv.clip = whole;
             let list = self.panel.as_ref().and_then(|p| p.wifi.as_ref()).map(|w| w.list.clone()).unwrap_or_default();
             let asking = self.panel.as_ref().is_some_and(|p| p.ask.is_some());
             let rows = if asking { 2 } else { list.len().clamp(1, 7) };
             let r = card(self, cv, 72.0 + rows as f32 * 50.0);
             self.networks(cv, s, r, &list[..list.len().min(7)]);
         } else {
-            let tiles = self.tiles();
-            let small = self.toggles();
-            let rows = tiles.len().div_ceil(2) as f32;
-            let r = card(self, cv, 16.0 + rows * 72.0 + bars + 8.0 + 72.0 + 16.0);
-            let (x, w) = (r.x + 16.0 * s, r.w - 32.0 * s);
-            let half = (w - 8.0 * s) / 2.0;
-            for (i, t) in tiles.iter().enumerate() {
-                // the last one of an odd number is as wide as two
-                let wide = i + 1 == tiles.len() && i % 2 == 0;
-                self.tile(cv, s, Rect::new(x + (i % 2) as f32 * (half + 8.0 * s), r.y + (16.0 + (i / 2) as f32 * 72.0) * s, if wide { w } else { half }, 64.0 * s), t);
+            let wifi = self.panel.as_ref().is_some_and(|p| p.wifi.is_some());
+            let night = self.gamma.is_some();
+            let rows = wifi as u32 + night as u32;
+            if rows > 0 {
+                let r = card(self, cv, 20.0 + 44.0 * rows as f32);
+                let mut mid = r.y + 32.0 * s;
+                if wifi {
+                    let (on, name) = self.panel.as_ref().and_then(|p| p.wifi.as_ref()).map(|w| (w.on, w.list.iter().find(|n| n.connected).map(|n| n.name.clone()))).unwrap_or_default();
+                    let t = name.clone().unwrap_or(if on { self.lang.not_connected.clone() } else { self.lang.off.clone() });
+                    let title = self.lang.wifi.clone();
+                    self.line(cv, s, r, mid, icons::WIFI[3], &title, &t, name.is_some(), Some(icons::FORWARD), Act::WifiPage);
+                    mid += 44.0 * s;
+                }
+                if night {
+                    let on = !self.nights.is_empty();
+                    let (title, t) = (self.lang.night.clone(), if on { self.lang.on.clone() } else { self.lang.off.clone() });
+                    self.line(cv, s, r, mid, icons::MOON, &title, &t, on, None, Act::Night);
+                }
+                cv.clip = whole;
             }
-            let y = r.y + (16.0 + rows * 72.0) * s;
-            self.sliders(cv, s, r, y, light);
-            let each = (w - 8.0 * s * (small.len() - 1) as f32) / small.len() as f32;
-            for (i, (icon, name, on, act)) in small.into_iter().enumerate() {
-                let b = Rect::new(x + i as f32 * (each + 8.0 * s), y + (bars + 8.0) * s, each, 72.0 * s);
-                let over = self.hit(b, cv.clip, act);
-                cv.round(b, 20.0 * s, if on { Color::ACCENT.alpha(if over { 0.9 } else { 1.0 }) } else { Color::PALE.alpha(if over { 0.8 } else { 0.4 }) });
-                let c = if on { Color::DARK } else { Color::TEXT };
-                self.ink.icon(cv, icon, 22.0 * s, b.x + (each - 22.0 * s) / 2.0, b.y + 13.0 * s, c);
-                let t = self.ink.fit(&name, Weight::Medium, 13.0 * s, each - 8.0 * s);
-                let tw = self.ink.width(&t, Weight::Medium, 13.0 * s);
-                self.ink.text(cv, &t, Weight::Medium, 13.0 * s, b.x + (each - tw) / 2.0, b.y + 53.0 * s, c);
+            let r = card(self, cv, 64.0);
+            // two halves on one line: notifications, and the battery when there is one
+            let (title, t) = (self.lang.notifications.clone(), if self.quiet { self.lang.silent.clone() } else { self.lang.on.clone() });
+            let half = Rect { w: r.w / 2.0, ..r };
+            let over = self.hit(half, cv.clip, Act::Quiet);
+            if over {
+                cv.round(half, 32.0 * s, Color::PALE.alpha(0.4));
+            }
+            self.half(cv, s, half, icons::BELL, &title, &t, !self.quiet);
+            if let Some(b) = self.battery {
+                let left = if b.full { Some(self.lang.plugged.clone()) } else if b.charging { Some(self.lang.charging.clone()) } else { system::battery_minutes("/sys").map(|m| self.lang.time_left(m)) };
+                let (t, big) = (left.unwrap_or(self.lang.battery.clone()), self.lang.percent(b.percent));
+                self.half(cv, s, Rect { x: r.x + r.w / 2.0, ..half }, icons::BOLT, &t, &big, b.charging);
             }
         }
         cv.clip = whole;
         cv.alpha = 1.0;
     }
 
-    /// Connections and the battery, as far as this computer has them.
-    fn tiles(&self) -> Vec<Tile> {
-        let Some(p) = &self.panel else { return vec![] };
-        let mut v = vec![];
-        if let Some(w) = &p.wifi {
-            let name = w.list.iter().find(|n| n.connected).map(|n| n.name.clone());
-            let state = name.unwrap_or(if w.on { self.lang.not_connected.clone() } else { self.lang.off.clone() });
-            v.push(Tile { icon: icons::WIFI[3], title: self.lang.wifi.clone(), state, on: w.on, act: Some(Act::WifiPage) });
-        } else if self.net == Net::Cable {
-            v.push(Tile { icon: icons::CABLE, title: p.words.t("Internet").into(), state: p.words.t("Cable").into(), on: true, act: None });
-        }
-        if let Some(on) = p.blue {
-            v.push(Tile { icon: icons::BLUETOOTH, title: "Bluetooth".into(), state: if on { self.lang.on.clone() } else { self.lang.off.clone() }, on, act: Some(Act::Blue) });
-        }
-        if let Some(b) = self.battery {
-            let left = if b.full { Some(self.lang.plugged.clone()) } else if b.charging { Some(self.lang.charging.clone()) } else { system::battery_minutes("/sys").map(|m| self.lang.time_left(m)) };
-            v.push(Tile { icon: icons::BOLT, title: self.lang.percent(b.percent), state: left.unwrap_or(self.lang.battery.clone()), on: b.charging, act: None });
-        }
-        v
-    }
-
-    fn toggles(&self) -> Vec<(&'static str, String, bool, Act)> {
-        let Some(p) = &self.panel else { return vec![] };
-        let mut v = vec![(icons::BELL, self.lang.silent.clone(), self.quiet, Act::Quiet), (icons::TARGET, p.words.t("Focus").to_string(), self.timer.as_ref().is_some_and(|t| t.focus), Act::Focus)];
-        if self.gamma.is_some() {
-            v.push((icons::MOON, self.lang.night.clone(), !self.nights.is_empty(), Act::Night));
-        }
-        if p.shots {
-            v.push((icons::PICTURE, p.words.t("Screenshot").to_string(), false, Act::Shot));
-        }
-        v
-    }
-
-    fn tile(&mut self, cv: &mut Canvas, s: f32, r: Rect, t: &Tile) {
-        let over = t.act.clone().is_some_and(|a| self.hit(r, cv.clip, a));
-        cv.round(r, 22.0 * s, Color::PALE.alpha(if over { 0.85 } else if t.on { 0.6 } else { 0.4 }));
+    #[allow(clippy::too_many_arguments)]
+    fn half(&mut self, cv: &mut Canvas, s: f32, r: Rect, icon: &'static str, small: &str, big: &str, on: bool) {
         let mid = r.y + r.h / 2.0;
-        cv.round(Rect::new(r.x + 12.0 * s, mid - 20.0 * s, 40.0 * s, 40.0 * s), 20.0 * s, if t.on { Color::ACCENT } else { Color::PALE });
-        self.ink.icon(cv, t.icon, 21.0 * s, r.x + 21.5 * s, mid - 10.5 * s, if t.on { Color::DARK } else { Color::TEXT });
-        let mut w = r.w - 74.0 * s;
-        if t.act.is_some() {
-            self.ink.icon(cv, icons::FORWARD, 15.0 * s, r.x + r.w - 25.0 * s, mid - 7.5 * s, Color::SOFT);
-            w -= 20.0 * s;
-        }
-        let title = self.ink.fit(&t.title, Weight::Semi, 16.0 * s, w);
-        self.ink.text(cv, &title, Weight::Semi, 16.0 * s, r.x + 62.0 * s, mid - 10.0 * s, Color::TEXT);
-        let state = self.ink.fit(&t.state, Weight::Regular, 13.0 * s, w);
-        self.ink.text(cv, &state, Weight::Regular, 13.0 * s, r.x + 62.0 * s, mid + 10.0 * s, Color::SOFT);
+        self.ink.icon(cv, icon, 20.0 * s, r.x + 20.0 * s, mid - 10.0 * s, if on { Color::ACCENT } else { Color::SOFT });
+        let small = self.ink.fit(small, Weight::Regular, 13.0 * s, r.w - 64.0 * s);
+        self.ink.text(cv, &small, Weight::Regular, 13.0 * s, r.x + 52.0 * s, mid - 10.0 * s, Color::SOFT);
+        self.ink.text(cv, big, Weight::Semi, 16.0 * s, r.x + 52.0 * s, mid + 9.0 * s, Color::TEXT);
     }
 
     /// One row of a card: icon, name, state, and an arrow or mark at the end.
@@ -534,17 +499,8 @@ impl Shell {
         }
     }
 
-    fn sliders(&mut self, cv: &mut Canvas, s: f32, card: Rect, mut y: f32, light: bool) {
-        let row = |y| Rect::new(card.x + 16.0 * s, y, card.w - 32.0 * s, 44.0 * s);
-        if light {
-            self.slider(cv, s, row(y), true);
-            y += 52.0 * s;
-        }
-        self.slider(cv, s, row(y), false);
-    }
-
-    /// A thick line that is filled from the left: white up to 80%, orange above.
-    fn slider(&mut self, cv: &mut Canvas, s: f32, r: Rect, light: bool) {
+    fn slider(&mut self, cv: &mut Canvas, s: f32, card: Rect, at: f32, light: bool) {
+        let mid = card.y + at * s;
         // muted sound keeps showing how loud it will be again
         let muted = !light && self.muted;
         let v = if light { self.light_x.x } else if muted { self.volume as f32 / 100.0 } else { self.volume_x.x }.clamp(0.0, 1.0);
@@ -555,26 +511,23 @@ impl Shell {
         } else {
             icons::VOLUME
         };
-        self.hit(r, cv.clip, if light { Act::Light } else { Act::Volume });
+        self.ink.icon(cv, icon, 22.0 * s, card.x + 22.0 * s, mid - 11.0 * s, Color::TEXT);
+        let (x, w) = (card.x + 58.0 * s, 264.0 * s);
+        self.hit(Rect::new(x - 10.0 * s, mid - 20.0 * s, w + 20.0 * s, 40.0 * s), cv.clip, if light { Act::Light } else { Act::Volume });
         if !light {
-            self.hit(Rect { w: 46.0 * s, ..r }, cv.clip, Act::Mute);
+            self.hit(Rect::new(card.x + 8.0 * s, mid - 20.0 * s, 40.0 * s, 40.0 * s), cv.clip, Act::Mute);
         }
-        cv.round(r, 22.0 * s, Color::PALE.alpha(0.5));
-        // the round end needs its room, so the first steps only move under the icon
-        let end = r.w.min(44.0 * s + (r.w - 44.0 * s) * v);
-        let full = Rect { w: end, ..r };
-        let clip = cv.clip;
-        let white = 44.0 * s + (r.w - 44.0 * s) * 0.8;
-        cv.clip = Rect { w: white, ..r }.cut(clip);
-        cv.round(full, 22.0 * s, if muted { Color::PALE } else { Color::TEXT });
-        cv.clip = Rect::new(r.x + white, r.y, r.w - white, r.h).cut(clip);
-        cv.round(full, 22.0 * s, if muted { Color::PALE } else { Color::ACCENT });
-        cv.clip = clip;
-        self.ink.icon(cv, icon, 21.0 * s, r.x + 12.0 * s, r.y + 11.5 * s, if muted { Color::TEXT } else { Color::DARK });
+        let bar = |from: f32, to: f32| Rect::new(x + w * from, mid - 2.0 * s, (w * (to - from)).max(0.0), 4.0 * s);
+        cv.round(bar(0.0, 1.0), 2.0 * s, Color::PALE);
+        // white up to 80%, orange above
+        cv.round(bar(0.0, v.min(0.8)), 2.0 * s, if muted { Color::SOFT } else { Color::TEXT });
+        if v > 0.8 && !muted {
+            cv.round(bar(0.8, v), 2.0 * s, Color::ACCENT);
+        }
+        cv.round(Rect::new(x + w * v - 8.0 * s, mid - 8.0 * s, 16.0 * s, 16.0 * s), 8.0 * s, if muted { Color::SOFT } else { Color::TEXT });
         let t = self.lang.percent((v * 100.0).round() as u32);
-        let tw = self.ink.width(&t, Weight::Semi, 14.0 * s);
-        let tx = r.x + r.w - 16.0 * s - tw;
-        self.ink.text(cv, &t, Weight::Semi, 14.0 * s, tx, r.y + r.h / 2.0, if muted || r.x + end < tx + tw / 2.0 { Color::SOFT } else { Color::DARK });
+        let tw = self.ink.width(&t, Weight::Medium, 15.0 * s);
+        self.ink.text(cv, &t, Weight::Medium, 15.0 * s, card.x + card.w - 18.0 * s - tw, mid, Color::SOFT);
     }
 
     // ---- day panel ----
@@ -981,15 +934,6 @@ impl Shell {
             Act::Focus => {
                 if self.timer.as_ref().is_some_and(|t| t.focus) { self.end_timer() } else { self.begin(25, true) }
             }
-            Act::Shot => {
-                // the panel has to be gone from the picture
-                self.drop_panel();
-                self.shoot = Some(Instant::now() + Duration::from_millis(250));
-            }
-            Act::Blue => {
-                self.own(&["settings", "bluetooth"]);
-                self.close_panel();
-            }
             Act::Minutes(by) => {
                 // small steps for short times, large ones for long times
                 let step = match self.minutes as i32 + by.min(0) { 0..=9 => 1, 10..=59 => 5, _ => 15 };
@@ -1209,16 +1153,6 @@ impl Shell {
             self.dirty = true;
         }
     }
-}
-
-/// One of the large buttons of the control panel.
-struct Tile {
-    icon: &'static str,
-    title: String,
-    state: String,
-    on: bool,
-    /// Nothing for what only shows something
-    act: Option<Act>,
 }
 
 /// "9:41" or "1:05:00"

@@ -31,13 +31,6 @@ pub fn battery(sys: &str) -> Option<Battery> {
 }
 
 /// Minutes until the battery is empty, when the hardware tells its use.
-/// Whether Bluetooth is on; nothing without it.
-pub fn bluetooth(sys: &str) -> Option<bool> {
-    let all = std::fs::read_dir(format!("{sys}/class/rfkill")).ok()?;
-    let read = |p: &std::path::Path, f: &str| std::fs::read_to_string(p.join(f)).unwrap_or_default().trim().to_string();
-    all.flatten().map(|e| e.path()).find(|p| read(p, "type") == "bluetooth").map(|p| read(&p, "state") == "1")
-}
-
 pub fn battery_minutes(sys: &str) -> Option<u32> {
     fs::read_dir(format!("{sys}/class/power_supply")).ok()?.flatten().map(|e| e.path()).find_map(|p| {
         let n = |f: &str| read(p.join(f))?.parse::<f64>().ok();

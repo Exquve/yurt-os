@@ -190,8 +190,6 @@ pub struct Shell {
     todo: Vec<Todo>,
     /// Until when the to-do list was looked at
     told: i64,
-    /// When to take a picture of the screen
-    shoot: Option<Instant>,
     second: u32,
     app_x: Spring,
 }
@@ -288,7 +286,6 @@ pub fn run() -> Result<(), String> {
         minutes: 10,
         todo: crate::todo::load(),
         told: system::time(),
-        shoot: None,
         second: 0,
         app_x: Spring::at(0.0),
     };
@@ -732,14 +729,6 @@ impl Shell {
                 }
             }
         }
-        if let Some(t) = self.shoot {
-            if now >= t {
-                self.shoot = None;
-                self.own(&["screenshot"]);
-            } else {
-                wake = wake.min(t);
-            }
-        }
         if self.show_until.as_ref().is_some_and(|s| now >= s.1) {
             self.show_until = None;
             self.dirty = true;
@@ -831,7 +820,7 @@ impl Shell {
         }
         if self.waiting_frame {
             // the window manager says when to go on; when the bar is hidden it says nothing
-            let other = [self.held.as_ref().map(|h| h.2), self.pending.map(|_| self.next_set), self.shoot, self.end_helpers, self.look].into_iter().flatten().min();
+            let other = [self.held.as_ref().map(|h| h.2), self.pending.map(|_| self.next_set), self.end_helpers, self.look].into_iter().flatten().min();
             return other.map_or(self.next_status, |o| o.min(self.next_status)).saturating_duration_since(now);
         }
         wake.saturating_duration_since(now)
