@@ -1,0 +1,12 @@
+#!/bin/bash
+# Only for a locked disk, which the start menu cannot read: copies of the kernels stand on the EFI partition.
+#   yurt-kernel now [FOLDER]   the system in FOLDER is the current one
+#   yurt-kernel keep           an update comes: the current one is also the previous one
+#   yurt-kernel back           the previous one is the current one again
+set -eu; T=${2:-}; [ -e "$T/etc/yurt/disk" ] || exit 0
+E=$T/boot/efi/yurt; mkdir -p "$E"
+put(){ # a power cut leaves the old or the new files, and a pair that belongs together
+  rm -rf "$E/new"; mkdir "$E/new"; cp -L "$1/vmlinuz" "$1/initrd.img" "$E/new/"; sync -f "$E"
+  rm -rf "$E/gone"; [ ! -d "$E/$2" ] || mv "$E/$2" "$E/gone"; mv "$E/new" "$E/$2"; sync -f "$E"; rm -rf "$E/gone"
+}
+case ${1:-} in now) put "$T" now;; keep) put "$E/now" old;; back) put "$E/old" now;; *) exit 2;; esac

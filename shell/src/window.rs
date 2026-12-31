@@ -3,10 +3,11 @@
 use crate::{apps, config::Config, control, draw::{Canvas, Color, Image, Ink, Rect, Weight}, icons, lang::Lang, windows::{HasWindows, Window as Open, Windows}};
 use smithay_client_toolkit::{
     compositor::{Region, CompositorHandler, CompositorState, FrameCallbackData},
+    data_device_manager::{DataDeviceManagerState, WritePipe, data_device::{DataDevice, DataDeviceHandler}, data_offer::{DataOfferHandler, DragOffer}, data_source::{CopyPasteSource, DataSourceHandler}},
     delegate_registry,
     output::{OutputHandler, OutputState},
     reexports::{
-        client::{Connection, QueueHandle, globals::registry_queue_init, protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface}},
+        client::{Connection, QueueHandle, globals::registry_queue_init, protocol::{wl_data_device::WlDataDevice, wl_data_device_manager::DndAction, wl_data_source::WlDataSource, wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface}},
         protocols::{wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::{Shape, WpCursorShapeDeviceV1}, xdg::shell::client::xdg_toplevel::ResizeEdge},
     },
     registry::{ProvidesRegistryState, RegistryState},
@@ -20,7 +21,7 @@ use smithay_client_toolkit::{
     shm::{Shm, ShmHandler, slot::SlotPool},
 };
 pub use smithay_client_toolkit::seat::keyboard::Keysym;
-use std::{io::{Read, Write}, os::{fd::{AsFd, AsRawFd}, unix::net::UnixStream}, time::{Duration, Instant}};
+use std::{io::{Read, Write}, os::{fd::{AsFd, AsRawFd}, unix::net::UnixStream}, sync::{Arc, mpsc::{Receiver, Sender, channel}}, time::{Duration, Instant}};
 use wayland_protocols_wlr::foreign_toplevel::v1::client::zwlr_foreign_toplevel_manager_v1::ZwlrForeignToplevelManagerV1;
 
 pub trait App: Sized + 'static {
@@ -52,6 +53,12 @@ pub trait App: Sized + 'static {
     fn tick(&mut self, _: &mut Cx) -> bool {
         false
     }
+    /// The window is to be closed. Says whether it may.
+    fn closing(&mut self) -> bool {
+        true
+    }
+    /// What `Cx::paste` asked for
+    fn pasted(&mut self, _: String, _: &mut Cx) {}
     /// A worker thread has news
     fn woke(&mut self, _: &mut Cx) {}
 }
@@ -65,6 +72,10 @@ pub struct Cx<'a> {
     pub lang: &'a Lang,
     pub scroll: &'a mut f32,
     pub close: bool,
+    /// Text for the clipboard, or the wish to have what is in it
+    pub copy: Option<String>,
+    pub paste: bool,
+    pub ink: &'a mut Ink,
     /// Pointer, scale and window height in screen pixels
     pub mouse: (f32, f32),
     pub scale: f32,
@@ -320,6 +331,14 @@ struct Host<A: App> {
     drag: Option<(Rect, A::Act)>,
     clicked: Option<(Instant, Option<Hit<A::Act>>)>,
     held: Option<(Keysym, String, Instant)>,
+    data: Option<DataDeviceManagerState>,
+    device: Option<DataDevice>,
+    /// What was copied here, while nobody else has copied something
+    copied: Option<(CopyPasteSource, Arc<str>)>,
+    pasted: (Sender<String>, Receiver<String>),
+    /// The last key or click: only those may copy
+    input: u32,
+    to_copy: Option<String>,
 }
 
 /// Runs an app in a window until it is closed.
@@ -384,6 +403,12 @@ pub fn run<A: App>(make: impl FnOnce(&Wake, &Lang) -> A) -> Result<(), String> {
         drag: None,
         clicked: None,
         held: None,
+        data: DataDeviceManagerState::bind(&globals, &qh).ok(),
+        device: None,
+        copied: None,
+        pasted: channel(),
+        input: 0,
+        to_copy: None,
     };
     queue.roundtrip(&mut s).map_err(|x| e(&x))?;
     // the screen is known now: the design is for one 1080 pixels high
@@ -446,6 +471,35 @@ pub fn run<A: App>(make: impl FnOnce(&Wake, &Lang) -> A) -> Result<(), String> {
             let mut b = [0u8; 64];
             while (&mine).read(&mut b).is_ok_and(|n| n > 0) {}
             s.with(|a, c| a.woke(c));
+            while let Ok(t) = s.pasted.1.try_recv() {
+                s.with(|a, c| a.pasted(t, c));
+            }
+        }
+        if let Some(t) = s.to_copy.take()
+            && let (Some(m), Some(d)) = (&s.data, &s.device)
+        {
+            let source = m.create_copy_paste_source(&qh, TEXTS);
+            source.set_selection(d, s.input);
+            s.copied = Some((source, t.into()));
+        }
+    }
+    if s.copied.is_some() {
+        // what was copied can still be pasted for a while, without the window and its memory
+        s.pool = SlotPool::new(4096, &s.shm).map_err(|x| e(&x))?;
+        s.ink = Ink::new();
+        s.window.wl_surface().attach(None, 0, 0);
+        s.window.commit();
+        let end = Instant::now() + Duration::from_secs(180);
+        while s.copied.is_some() && Instant::now() < end {
+            conn.flush().map_err(|x| e(&x))?;
+            if let Some(guard) = queue.prepare_read() {
+                let mut fd = libc::pollfd { fd: guard.connection_fd().as_fd().as_raw_fd(), events: libc::POLLIN, revents: 0 };
+                // SAFETY: `fd` is one valid entry.
+                if unsafe { libc::poll(&mut fd, 1, 10_000) } > 0 {
+                    let _ = guard.read();
+                }
+            }
+            queue.dispatch_pending(&mut s).map_err(|x| e(&x))?;
         }
     }
     Ok(())
@@ -473,10 +527,16 @@ impl<A: App> Host<A> {
     fn with(&mut self, f: impl FnOnce(&mut A, &mut Cx)) {
         let title = self.app.title();
         let (scale, height) = (self.scale(), (self.size.1 as i32 * self.factor) as f32);
-        let mut cx = Cx { size: self.text_size, mouse: self.mouse.unwrap_or_default(), scale, height, windows: &self.windows, ctrl: self.ctrl, shift: self.shift, wake: &self.wake, lang: &self.lang, scroll: &mut self.scroll, close: false };
+        let mut cx = Cx { size: self.text_size, mouse: self.mouse.unwrap_or_default(), scale, height, windows: &self.windows, ctrl: self.ctrl, shift: self.shift, wake: &self.wake, lang: &self.lang, scroll: &mut self.scroll, close: false, copy: None, paste: false, ink: &mut self.ink };
         f(&mut self.app, &mut cx);
-        let size = cx.size;
+        let (size, paste) = (cx.size, cx.paste);
+        if cx.copy.is_some() {
+            self.to_copy = cx.copy;
+        }
         self.end |= cx.close;
+        if paste {
+            self.paste();
+        }
         if size != self.text_size {
             // the window grows with its texts
             let k = size / self.text_size;
@@ -489,6 +549,31 @@ impl<A: App> Host<A> {
             self.window.set_title(self.lang.t(self.app.title()));
         }
         self.dirty = true;
+    }
+
+    /// The other program may be slow, so nobody waits for it here.
+    fn paste(&mut self) {
+        let Some(wake) = self.wake.copy() else { return };
+        let tell = self.pasted.0.clone();
+        if let Some((_, t)) = &self.copied {
+            let _ = tell.send(t.to_string());
+            return wake.now();
+        }
+        let Some(o) = self.device.as_ref().and_then(|d| d.data().selection_offer()) else { return };
+        let Some(kind) = o.with_mime_types(|m| TEXTS.iter().find(|t| m.iter().any(|m| m == *t))) else { return };
+        let Ok(pipe) = o.receive(kind.to_string()) else { return };
+        std::thread::spawn(move || {
+            let mut b = vec![];
+            if pipe.take(16 << 20).read_to_end(&mut b).is_ok() {
+                let _ = tell.send(String::from_utf8_lossy(&b).into_owned());
+                wake.now();
+            }
+        });
+    }
+    fn close(&mut self) {
+        let mut may = false;
+        self.with(|a, _| may = a.closing());
+        self.end |= may;
     }
 
     fn draw(&mut self, qh: &QueueHandle<Self>) {
@@ -590,7 +675,7 @@ impl<A: App> Host<A> {
             self.clicked = Some((now, hit.clone()));
         }
         match hit {
-            Some(Hit::Close) => self.end = true,
+            Some(Hit::Close) => self.close(),
             Some(Hit::Minimise) => self.window.set_minimized(),
             Some(Hit::App(a)) if twice => self.with(|app, c| app.double(a, c)),
             Some(Hit::App(a)) => self.with(|app, c| app.act(a, c)),
@@ -621,7 +706,7 @@ impl<A: App> HasWindows for Host<A> {
 
 impl<A: App> WindowHandler for Host<A> {
     fn request_close(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &Window) {
-        self.end = true;
+        self.close();
     }
     fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &Window, c: WindowConfigure, _: u32) {
         let max = c.is_maximized() || c.is_fullscreen();
@@ -677,7 +762,7 @@ impl<A: App> PointerHandler for Host<A> {
                     }
                 }
                 PointerEventKind::Press { button, serial, .. } => {
-                    self.serial = serial;
+                    (self.serial, self.input) = (serial, serial);
                     self.mouse = Some(at);
                     self.press(button);
                 }
@@ -707,11 +792,12 @@ impl<A: App> KeyboardHandler for Host<A> {
     fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: &wl_surface::WlSurface, _: u32) {
         self.held = None;
     }
-    fn press_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, e: KeyEvent) {
+    fn press_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, serial: u32, e: KeyEvent) {
+        self.input = serial;
         let text = e.utf8.unwrap_or_default();
         self.held = Some((e.keysym, text.clone(), Instant::now() + Duration::from_millis(400)));
         if self.ctrl && matches!(e.keysym, Keysym::q | Keysym::w) {
-            self.end = true;
+            return self.close();
         }
         self.with(|a, c| a.key(e.keysym, &text, c.ctrl, c));
     }
@@ -724,6 +810,39 @@ impl<A: App> KeyboardHandler for Host<A> {
     fn update_modifiers(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, m: Modifiers, _: RawModifiers, _: u32) {
         (self.ctrl, self.shift) = (m.ctrl, m.shift);
     }
+}
+
+/// Kinds of text in the clipboard, the best first
+const TEXTS: [&str; 3] = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"];
+
+impl<A: App> DataDeviceHandler for Host<A> {
+    fn enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice, _: f64, _: f64, _: &wl_surface::WlSurface) {}
+    fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {}
+    fn motion(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice, _: f64, _: f64) {}
+    fn selection(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {}
+    fn drop_performed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {}
+}
+impl<A: App> DataOfferHandler for Host<A> {
+    fn source_actions(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &mut DragOffer, _: DndAction) {}
+    fn selected_action(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &mut DragOffer, _: DndAction) {}
+}
+impl<A: App> DataSourceHandler for Host<A> {
+    fn accept_mime(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource, _: Option<String>) {}
+    fn send_request(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource, _: String, mut to: WritePipe) {
+        if let Some((_, t)) = &self.copied {
+            let t = t.clone();
+            std::thread::spawn(move || to.write_all(t.as_bytes()));
+        }
+    }
+    fn cancelled(&mut self, _: &Connection, _: &QueueHandle<Self>, s: &WlDataSource) {
+        // somebody else copied; an older text of our own may also be meant
+        if self.copied.as_ref().is_some_and(|c| c.0.inner() == s) {
+            self.copied = None;
+        }
+    }
+    fn dnd_dropped(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource) {}
+    fn dnd_finished(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource) {}
+    fn action(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource, _: DndAction) {}
 }
 
 impl<A: App> CompositorHandler for Host<A> {
@@ -759,6 +878,9 @@ impl<A: App> SeatHandler for Host<A> {
         if c == Capability::Pointer && self.pointer.is_none() {
             self.pointer = self.seats.get_pointer(qh, &seat).ok();
             self.shape = self.cursor.as_ref().zip(self.pointer.as_ref()).map(|(m, p)| (m.get_shape_device(p, qh), Shape::Default));
+        }
+        if self.device.is_none() {
+            self.device = self.data.as_ref().map(|d| d.get_data_device(qh, &seat));
         }
         self.seat = Some(seat);
     }

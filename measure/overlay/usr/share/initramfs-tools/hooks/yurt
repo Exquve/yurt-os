@@ -1,0 +1,10 @@
+#!/bin/sh
+# What yurt-disk-key needs
+[ "$1" != prereqs ] || exit 0
+[ -e /etc/yurt/disk ] || exit 0
+. /usr/share/initramfs-tools/hook-functions
+read -r keys < /etc/yurt/disk
+copy_file config /etc/yurt/disk
+[ ! -e "/usr/share/yurt/keys/$keys" ] || copy_file keys "/usr/share/yurt/keys/$keys"
+copy_file font /usr/share/yurt/console.psf.gz
+rm -f "$DESTDIR/bin/setfont"; copy_exec /usr/bin/setfont

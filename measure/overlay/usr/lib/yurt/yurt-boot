@@ -8,6 +8,8 @@ mkdir -p "$G" "$T/boot/efi/EFI/"{BOOT,debian,yurt}
 [ -e "$G/grubenv" ] || grub-editenv "$G/grubenv" create
 read -r kind id 2>/dev/null < "$T/etc/yurt/windows" || kind=
 wait=0 style=hidden windows=
+# a locked disk cannot be read here: its kernels are beside this file, see yurt-kernel
+if [ -e "$T/etc/yurt/disk" ]; then from=$E now=/yurt/now old=/yurt/old; else from=$R now=/@ old=/@old; fi
 if [ -n "$kind" ]; then wait=5 style=menu; fi
 case $kind in
 efi) windows="menuentry \"Windows\" { search --no-floppy --fs-uuid --set=root $id ; chainloader /EFI/Microsoft/Boot/bootmgfw.efi }";;
@@ -30,11 +32,11 @@ elif [ "\$trial" = back ]; then set default=1
 fi
 # Shift or Esc held while starting shows the menu
 if [ "\$timeout" != 0 ]; then true; elif keystatus --shift; then set timeout=10; set timeout_style=menu; else if sleep --interruptible 1; then true; else set timeout=10; set timeout_style=menu; fi; fi
-search --no-floppy --fs-uuid --set=root $R
+search --no-floppy --fs-uuid --set=root $from
 set A="root=UUID=$R rw quiet loglevel=3 transparent_hugepage=never systemd.gpt_auto=0 panic=10"
-menuentry "Yurt OS" { linux /@/vmlinuz \$A rootflags=subvol=@ ; initrd /@/initrd.img }
-menuentry "Yurt OS, before the last update" { linux /@old/vmlinuz \$A rootflags=subvol=@old ; initrd /@old/initrd.img }
-menuentry "Yurt OS, if the screen stays black" { linux /@/vmlinuz \$A rootflags=subvol=@ nomodeset ; initrd /@/initrd.img }
+menuentry "Yurt OS" { linux $now/vmlinuz \$A rootflags=subvol=@ ; initrd $now/initrd.img }
+menuentry "Yurt OS, before the last update" { linux $old/vmlinuz \$A rootflags=subvol=@old ; initrd $old/initrd.img }
+menuentry "Yurt OS, if the screen stays black" { linux $now/vmlinuz \$A rootflags=subvol=@ nomodeset ; initrd $now/initrd.img }
 $windows
 L
 grub-script-check "$G/grub.cfg.new"; mv "$G/grub.cfg.new" "$G/grub.cfg"

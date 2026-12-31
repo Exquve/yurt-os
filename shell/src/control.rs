@@ -99,6 +99,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
             crate::window::run(|w, l| crate::files::Files::new(w, l, to))
         }
         ["share"] => crate::share::ask(),
+        ["text", ..] => {
+            let file = args.get(1).map(std::path::PathBuf::from);
+            crate::window::run(|w, l| crate::text::Text::new(w, l, file))
+        }
         ["view", ..] => crate::view::show(args.get(1)),
         ["wallpaper"] => crate::wallpaper::show(),
         ["start", id] => {

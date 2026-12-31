@@ -26,6 +26,7 @@ mod store;
 mod system;
 mod tasks;
 mod updates;
+mod text;
 mod view;
 mod wallpaper;
 mod wifi;

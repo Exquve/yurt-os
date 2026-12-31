@@ -1,0 +1,3 @@
+#!/bin/sh
+# a locked disk: the start menu reads its copy
+exec /usr/lib/yurt/yurt-kernel now

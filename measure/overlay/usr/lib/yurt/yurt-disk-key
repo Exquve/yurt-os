@@ -1,0 +1,9 @@
+#!/bin/sh
+# Asks for the password of a locked disk, before the system starts. Runs in the initramfs; /etc/yurt/disk says how.
+{ read -r keys; read -r ask; } < /etc/yurt/disk
+if [ "${CRYPTTAB_TRIED:-0}" = 0 ]; then
+  [ ! -e "/usr/share/yurt/keys/$keys" ] || loadkmap < "/usr/share/yurt/keys/$keys"
+  setfont /usr/share/yurt/console.psf.gz 2>/dev/null
+fi
+printf '\033[2J\033[H\n\n\n\n\n\n' > /dev/console
+exec /lib/cryptsetup/askpass "        ${ask:-Password}: "

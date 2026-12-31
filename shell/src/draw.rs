@@ -524,17 +524,21 @@ pub enum Weight {
     Regular,
     Medium,
     Semi,
+    /// Every letter as wide as the others; read from the disk when a program text is opened
+    Mono,
 }
 
 /// Fonts and icons, with ready-made stamps so a moving pill does not draw outlines again.
 pub struct Ink {
     fonts: [FontRef<'static>; 3],
     fallback: Option<Option<FontArc>>,
+    mono: Option<Option<FontArc>>,
     glyphs: HashMap<(char, Weight, u32, u8), Stamp>,
     icons: HashMap<(&'static str, u32), Stamp>,
 }
 
 const FALLBACK: &str = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf";
+const MONO: &str = "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf";
 
 impl Ink {
     pub fn new() -> Self {
@@ -546,13 +550,17 @@ impl Ink {
                 f(include_bytes!("../fonts/Figtree_600SemiBold.ttf")),
             ],
             fallback: None,
+            mono: None,
             glyphs: HashMap::new(),
             icons: HashMap::new(),
         }
     }
 
     fn with_font<R>(&mut self, c: char, w: Weight, f: impl Fn(&dyn FontDyn) -> R) -> R {
-        let own = &self.fonts[w as usize];
+        if w == Weight::Mono && let Some(m) = self.mono.get_or_insert_with(|| FontArc::try_from_vec(std::fs::read(MONO).ok()?).ok()) {
+            return f(m);
+        }
+        let own = &self.fonts[w as usize % 3];
         if own.glyph_id(c).0 == 0 && !c.is_whitespace() {
             // letters Figtree does not have, read only when one is needed
             let other = self.fallback.get_or_insert_with(|| FontArc::try_from_vec(std::fs::read(FALLBACK).ok()?).ok());
@@ -563,7 +571,7 @@ impl Ink {
         f(own)
     }
 
-    fn advance(&mut self, c: char, w: Weight, size: f32) -> f32 {
+    pub fn advance(&mut self, c: char, w: Weight, size: f32) -> f32 {
         self.with_font(c, w, |f| f.advance(c, size))
     }
 

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Text
+Name[tr]=Metin
+Comment=Write and change texts
+Exec=yurt-shell text %f
+Icon=yurt-text
+Terminal=false
+Categories=Utility;TextEditor;
+MimeType=text/plain;text/markdown;text/x-log;text/csv;text/css;text/x-python;text/x-csrc;application/json;application/xml;application/x-shellscript;application/toml;application/yaml;application/javascript;

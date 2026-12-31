@@ -27,6 +27,7 @@ run(){
   if [ -z "$(trial)" ]; then
     rm -rf $TOP/@next 2>/dev/null; btrfs -q subvolume snapshot / $TOP/@next || fail disk
     [ ! -d $TOP/@old ] || btrfs -q subvolume delete $TOP/@old || fail disk
+    /usr/lib/yurt/yurt-kernel keep || fail disk
     mv $TOP/@next $TOP/@old && sync || fail disk
   fi
   cp $V/waiting $V/tried; rm -f /run/yurt/dpkg; mkfifo /run/yurt/dpkg
@@ -34,6 +35,7 @@ run(){
   apt-get upgrade -y --with-new-pkgs --no-install-recommends -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -o APT::Status-Fd=5 5> /run/yurt/dpkg >> /run/yurt/update.log 2>&1; r=$?
   wait; rm -f /run/yurt/dpkg
   [ $r = 0 ] || { dpkg --configure -a >> /run/yurt/update.log 2>&1; apt-get -y -f install >> /run/yurt/update.log 2>&1 || r=2; }
+  /usr/lib/yurt/yurt-kernel now || r=2
   apt-get clean; sync; grub-editenv $ENV set trial=3; date +%s > $V/restart; [ $r != 2 ] || fail install
   waiting > $V/waiting; rm -f $V/back
 }
@@ -45,6 +47,7 @@ good(){
   if [ "$(findmnt -no FSROOT /)" = /@old ]; then
     top || exit 1; [ ! -d $TOP/@bad ] || btrfs -q subvolume delete $TOP/@bad
     cp "$TOP/@$V/tried" $V/refused 2>/dev/null
+    /usr/lib/yurt/yurt-kernel back || exit 1
     mv $TOP/@ $TOP/@bad && mv $TOP/@old $TOP/@ || exit 1; sync
     btrfs -q subvolume delete $TOP/@bad; date +%s > $V/back
   fi

@@ -14,7 +14,7 @@ fn stopped() -> io::Error {
 }
 
 /// "photo.jpg", then "photo (2).jpg", "photo (3).jpg"
-fn numbered(name: &OsStr, n: u32) -> OsString {
+pub fn numbered(name: &OsStr, n: u32) -> OsString {
     if n < 2 {
         return name.to_os_string();
     }
@@ -267,6 +267,25 @@ pub fn rename(p: &Path, name: &str) -> io::Result<PathBuf> {
         rename_new(p, &to)?;
     }
     Ok(to)
+}
+
+/// An empty text with a free name
+pub fn new_text(dir: &Path, name: &str) -> io::Result<PathBuf> {
+    for n in 1..1000 {
+        let p = dir.join(numbered(name.as_ref(), n));
+        match fs::OpenOptions::new().write(true).create_new(true).open(&p) {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            r => return r.map(|_| p),
+        }
+    }
+    Err(io::ErrorKind::AlreadyExists.into())
+}
+
+/// Whether a file without a known ending can be read by people.
+pub fn is_text(p: &Path) -> bool {
+    let mut b = vec![];
+    fs::File::open(p).and_then(|f| io::Read::read_to_end(&mut io::Read::take(f, 4096), &mut b)).is_ok()
+        && !b.is_empty() && !b.contains(&0) && std::str::from_utf8(&b).map_or_else(|e| e.valid_up_to() + 4 > b.len(), |_| true)
 }
 
 pub fn new_folder(dir: &Path, name: &str) -> io::Result<PathBuf> {

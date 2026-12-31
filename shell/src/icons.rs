@@ -26,6 +26,7 @@ pub const RESTART: &str = "M20 11a8 8 0 1 0-2.300 6.300M20 4v7h-7";
 pub const LOCK: &str = "M7 11h10a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2h-10a2 2 0 0 1-2-2v-6a2 2 0 0 1 2-2zM8 11V7a4 4 0 0 1 8 0v4";
 pub const BELL: &str = "M6 9a6 6 0 0 1 12 0c0 6 2.500 7 2.500 7h-17S6 15 6 9M10.300 20a2 2 0 0 0 3.400 0";
 pub const MOON: &str = "M20 14.500A8.500 8.500 0 1 1 9.500 4a7 7 0 0 0 10.500 10.500z";
+pub const UNDO: &str = "M9 5l-5 5l5 5M4 10h10a5 5 0 0 1 0 10h-4";
 pub const FORWARD: &str = "M9 5l7 7l-7 7";
 pub const BACK: &str = "M15 5l-7 7l7 7";
 pub const CHECK: &str = "M20 6L9 17l-5-5";
@@ -61,6 +62,7 @@ pub fn own(id: &str) -> Option<(&'static str, crate::draw::Color)> {
         "yurt-settings" => (SLIDERS, Color(111, 130, 133, 1.0)),
         "yurt-share" => (SCREEN, Color(190, 112, 60, 1.0)),
         "mpv" => (VIDEO, Color(183, 92, 128, 1.0)),
+        "yurt-text" => (DOCUMENT, Color(74, 140, 122, 1.0)),
         "yurt-view" => (PICTURE, Color(143, 119, 183, 1.0)),
         "yurt-measure" => (CLOCK, Color(96, 116, 150, 1.0)),
         "yurt-tasks" => (ACTIVITY, Color(219, 106, 91, 1.0)),

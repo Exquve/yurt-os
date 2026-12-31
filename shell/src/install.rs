@@ -36,6 +36,7 @@ pub enum Act {
     Zone(String),
     Type(usize),
     Show,
+    Lock,
     Disk(usize),
     Erase,
     Keep(bool),
@@ -67,6 +68,8 @@ pub struct Install {
     /// GB for Yurt OS when Windows stays
     keep: Option<u32>,
     show: bool,
+    /// The disk opens only with the password
+    lock: bool,
     why: String,
     news: (Sender<News>, Receiver<News>),
 }
@@ -124,7 +127,7 @@ impl Install {
         let language = config::Config::load().language;
         let mut s = Install {
             step: Step::Place, languages: crate::settings::languages(), language, keyboard: config::keyboard(), zones: crate::settings::zones(), zone: String::new(), texts: Default::default(), at: 0,
-            disks: None, disk: None, erase: false, keep: None, show: false, why: String::new(), news: channel(),
+            disks: None, disk: None, erase: false, keep: None, show: false, lock: false, why: String::new(), news: channel(),
         };
         if s.language == "tr" {
             s.zone = "Europe/Istanbul".into();
@@ -174,8 +177,9 @@ impl Install {
             (Some(_), None) => return,
             _ => "erase = yes".into(),
         };
+        let lock = if self.lock { format!("encrypt = yes\nask = {}\n", cx.lang.t("Password of this computer")) } else { String::new() };
         let answers = format!(
-            "disk = {}\nidentity = {}\n{how}\nuser = {}\nname = {name}\npassword = {}\nhost = {}\nlanguage = {}\nzone = {}\nkeyboard = {keyboard}\n",
+            "disk = {}\nidentity = {}\n{how}\nuser = {}\nname = {name}\npassword = {}\nhost = {}\nlanguage = {}\nzone = {}\nkeyboard = {keyboard}\n{lock}",
             d.dev, d.identity, free_login(name), self.texts[2], self.texts[4], self.language, self.zone
         );
         self.step = Step::Working(0);
@@ -307,7 +311,13 @@ impl App for Install {
                 } else {
                     ""
                 };
-                ui.text(wrong, Weight::Medium, 15.0, x, 470.0, Color::ACCENT);
+                if wrong.is_empty() {
+                    ui.text(l.t("Lock the disk too"), Weight::Semi, 18.0, x, 478.0, Color::TEXT);
+                    let about = if self.lock { "If you forget the password, all your files are lost for good" } else { "Then nobody can read your files, even with the disk in another computer" };
+                    ui.text(l.t(about), Weight::Regular, 14.0, x, 502.0, if self.lock { Color::ACCENT } else { Color::SOFT });
+                    ui.switch(self.lock, right, 488.0, Act::Lock);
+                }
+                ui.text(wrong, Weight::Medium, 15.0, x, 478.0, Color::ACCENT);
             }
             Step::Disk => {
                 head(ui, l.t("Where to install?"), l.t("Nothing is changed yet: the next page asks what to do with the disk"));
@@ -442,6 +452,7 @@ impl App for Install {
                 self.texts[0].clear();
             }
             Act::Type(n) => self.at = n,
+            Act::Lock => self.lock = !self.lock,
             Act::Show => self.show = !self.show,
             Act::Disk(i) => (self.disk, self.erase) = (Some(i), false),
             Act::Erase => self.erase = !self.erase,

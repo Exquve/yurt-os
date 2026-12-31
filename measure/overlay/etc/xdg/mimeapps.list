@@ -27,3 +27,4 @@ image/bmp=mpv.desktop
 image/tiff=mpv.desktop
 image/avif=mpv.desktop
 inode/directory=yurt-files.desktop
+text/plain=yurt-text.desktop

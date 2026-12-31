@@ -1,0 +1,6 @@
+#!/bin/sh
+# The desktop opens locked. With a locked disk the same password was typed a moment ago, so only the first desktop
+# after a start is open: one that comes back after a crash is locked again.
+B=$(cat /proc/sys/kernel/random/boot_id) F=$HOME/.local/state/yurt/start; mkdir -p "${F%/*}"
+[ ! -e /etc/yurt/disk ] || [ "$(cat "$F" 2>/dev/null)" = "$B" ] || { echo "$B" > "$F"; exit 0; }
+exec yurt-shell lock > /dev/null 2>&1

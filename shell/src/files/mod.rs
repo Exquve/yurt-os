@@ -33,6 +33,7 @@ pub enum Do {
     Rename,
     Trash,
     NewFolder,
+    NewText,
     Hidden,
     Restore,
     Erase,
@@ -187,7 +188,7 @@ fn mime(end: &str) -> &'static str {
         "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
         "odt" => "application/vnd.oasis.opendocument.text",
         "ods" => "application/vnd.oasis.opendocument.spreadsheet",
-        "txt" | "md" | "log" | "conf" | "ini" | "csv" | "json" | "xml" | "sh" | "py" | "rs" | "c" | "js" | "css" => "text/plain",
+        "txt" | "md" | "log" | "conf" | "ini" | "csv" | "json" | "xml" | "sh" | "py" | "rs" | "c" | "js" | "css" | "h" | "cpp" | "cs" | "java" | "kt" | "go" | "php" | "rb" | "lua" | "luau" | "sql" | "toml" | "yaml" | "yml" | "cfg" | "properties" | "bat" | "ps1" | "srt" | "vtt" | "desktop" | "service" | "diff" | "patch" | "tex" => "text/plain",
         _ => "application/octet-stream",
     }
 }
@@ -362,7 +363,10 @@ impl Files {
         if ops::is_archive(&it.name) {
             return self.run(Do::Extract, cx);
         }
-        let kind = mime(&ending(&it.path));
+        let kind = match mime(&ending(&it.path)) {
+            "application/octet-stream" if ops::is_text(&it.path) => "text/plain",
+            k => k,
+        };
         let all = self.apps.get_or_insert_with(|| apps::with_types(&Config::load().language));
         let opens = |k: &str| all.iter().find(|a| a.1.split(';').any(|m| m == k)).map(|a| a.0.clone());
         let any_text = kind.starts_with("text/").then(|| opens("text/plain")).flatten();
@@ -436,6 +440,14 @@ impl Files {
                 }
             }
             Do::NewFolder if !self.trash => match ops::new_folder(&self.at, cx.lang.t("New folder")) {
+                Ok(p) => {
+                    self.read();
+                    self.chosen = HashSet::from([p]);
+                    self.run(Do::Rename, cx);
+                }
+                Err(e) => self.message = Some(e.to_string()),
+            },
+            Do::NewText if !self.trash => match ops::new_text(&self.at, &format!("{}.txt", cx.lang.t("New text"))) {
                 Ok(p) => {
                     self.read();
                     self.chosen = HashSet::from([p]);
@@ -617,6 +629,7 @@ impl Files {
                 Do::Extract => (l.t("Extract here"), ""),
                 Do::Compress => (l.t("Compress"), ""),
                 Do::NewFolder => (l.t("New folder"), ""),
+                Do::NewText => (l.t("New text"), ""),
                 Do::Hidden if self.hidden => (l.t("Leave out hidden files"), "Ctrl+H"),
                 Do::Hidden => (l.t("Show hidden files"), "Ctrl+H"),
                 Do::Restore => (l.t("Put back"), ""),
@@ -868,7 +881,7 @@ impl App for Files {
             (true, false) if !self.items.is_empty() => vec![Do::Empty],
             (true, false) => return,
             (false, true) => vec![Do::Open, Do::Extract, Do::Cut, Do::Copy, Do::Rename, Do::Compress, Do::Trash],
-            (false, false) => vec![Do::NewFolder, Do::Paste, Do::Hidden],
+            (false, false) => vec![Do::NewFolder, Do::NewText, Do::Paste, Do::Hidden],
         };
         let archives = !self.chosen.is_empty() && self.chosen.iter().all(|p| ops::is_archive(&p.to_string_lossy()));
         v.retain(|d| match d {
