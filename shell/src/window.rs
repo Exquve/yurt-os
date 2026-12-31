@@ -61,6 +61,14 @@ pub trait App: Sized + 'static {
     fn pasted(&mut self, _: String, _: &mut Cx) {}
     /// A worker thread has news
     fn woke(&mut self, _: &mut Cx) {}
+    /// Draws only what `Cx::part` was said for, over the last drawing of the whole window. Returns the place in screen pixels.
+    fn draw_part(&mut self, _: &mut Canvas) -> Rect {
+        Rect::new(0.0, 0.0, 0.0, 0.0)
+    }
+    /// Whether `Cx::part` may be said soon, so that the drawing must be kept
+    fn parts(&self) -> bool {
+        false
+    }
 }
 
 /// What an app can use besides drawing.
@@ -84,6 +92,10 @@ pub struct Cx<'a> {
     pub size: f32,
     /// A language the window should speak from now on
     pub speak: Option<String>,
+    /// Nothing in the window changed, so it need not be drawn again
+    pub same: bool,
+    /// Only that changed which `draw_part` draws
+    pub part: bool,
 }
 
 /// Lets a worker thread wake the window.
@@ -344,6 +356,9 @@ struct Host<A: App> {
     ready: bool,
     waiting: bool,
     dirty: bool,
+    part: bool,
+    /// The window as it was last drawn whole, for an app that changes a part of it often
+    kept: Vec<u8>,
     end: bool,
     scroll: f32,
     /// Where the wheel wants to go; the content glides there
@@ -420,6 +435,8 @@ pub fn run<A: App>(make: impl FnOnce(&Wake, &Lang) -> A) -> Result<(), String> {
         ready: false,
         waiting: false,
         dirty: true,
+        part: false,
+        kept: vec![],
         end: false,
         scroll: 0.0,
         goal: None,
@@ -456,6 +473,10 @@ pub fn run<A: App>(make: impl FnOnce(&Wake, &Lang) -> A) -> Result<(), String> {
     while !s.end {
         queue.dispatch_pending(&mut s).map_err(|x| e(&x))?;
         let now = Instant::now();
+        // the app may be in more of a hurry than before
+        if let Some(d) = s.app.every() {
+            next = next.min(now + d);
+        }
         if let Some((sym, text, at)) = s.held.clone()
             && now >= at
         {
@@ -473,7 +494,7 @@ pub fn run<A: App>(make: impl FnOnce(&Wake, &Lang) -> A) -> Result<(), String> {
             s.with(|a, c| changed = a.tick(c));
             s.dirty = was || changed;
         }
-        if (s.dirty || s.goal.is_some()) && s.ready && !s.waiting {
+        if (s.dirty || s.part || s.goal.is_some()) && s.ready && !s.waiting {
             s.glide();
             s.draw(&qh);
         }
@@ -559,9 +580,10 @@ impl<A: App> Host<A> {
     fn with(&mut self, f: impl FnOnce(&mut A, &mut Cx)) {
         let (title, at) = (self.app.title(), self.scroll);
         let (scale, height) = (self.scale(), (self.size.1 as i32 * self.factor) as f32);
-        let mut cx = Cx { size: self.text_size, mouse: self.mouse.unwrap_or_default(), scale, height, windows: &self.windows, ctrl: self.ctrl, shift: self.shift, wake: &self.wake, lang: &self.lang, scroll: &mut self.scroll, close: false, copy: None, paste: false, speak: None, ink: &mut self.ink };
+        let mut cx = Cx { size: self.text_size, mouse: self.mouse.unwrap_or_default(), scale, height, windows: &self.windows, ctrl: self.ctrl, shift: self.shift, wake: &self.wake, lang: &self.lang, scroll: &mut self.scroll, close: false, copy: None, paste: false, speak: None, same: false, part: false, ink: &mut self.ink };
         f(&mut self.app, &mut cx);
-        let (size, paste, speak) = (cx.size, cx.paste, cx.speak.take());
+        let (size, paste, speak, same) = (cx.size, cx.paste, cx.speak.take(), cx.same || cx.part);
+        self.part |= cx.part;
         // the app went somewhere itself
         if *cx.scroll != at {
             self.goal = None;
@@ -587,7 +609,7 @@ impl<A: App> Host<A> {
         if self.app.title() != title || speak.is_some() {
             self.window.set_title(self.lang.t(self.app.title()));
         }
-        self.dirty = true;
+        self.dirty |= !same;
     }
 
     /// The other program may be slow, so nobody waits for it here.
@@ -630,13 +652,27 @@ impl<A: App> Host<A> {
     }
 
     fn draw(&mut self, qh: &QueueHandle<Self>) {
-        self.dirty = false;
+        let part = !self.dirty && self.goal.is_none();
+        (self.dirty, self.part) = (false, false);
         let (w, h) = (self.size.0 as i32 * self.factor, self.size.1 as i32 * self.factor);
         let s = self.scale();
         let margin = self.margin();
         let m = margin * self.factor;
         let (bw, bh) = (w + 2 * m, h + 2 * m);
         let Ok((buffer, px)) = self.pool.create_buffer(bw, bh, bw * 4, wl_shm::Format::Argb8888) else { return };
+        if part && self.kept.len() == px.len() {
+            px.copy_from_slice(&self.kept);
+            let mut cv = Canvas { row: bw, ..Canvas::new(&mut px[((m * bw + m) * 4) as usize..], w, h, Rect::new(0.0, 0.0, w as f32, h as f32)) };
+            let r = self.app.draw_part(&mut cv).cut(Rect::new(0.0, 0.0, w as f32, h as f32));
+            let surface = self.window.wl_surface();
+            surface.damage_buffer(m + r.x as i32, m + r.y as i32, r.w.ceil() as i32 + 1, r.h.ceil() as i32 + 1);
+            surface.frame(qh, FrameCallbackData(surface.clone()));
+            if buffer.attach_to(surface).is_ok() {
+                self.waiting = true;
+                self.window.commit();
+            }
+            return;
+        }
         px.fill(0);
         let all = Rect::new(0.0, 0.0, w as f32, h as f32);
         let radius = if self.max { 0.0 } else { 28.0 * s };
@@ -656,6 +692,12 @@ impl<A: App> Host<A> {
         };
         self.app.draw(&mut ui);
         self.deepest = ui.deepest.max(0.0);
+        self.kept.clear();
+        if self.app.parts() {
+            self.kept.extend_from_slice(px);
+        } else {
+            self.kept = vec![];
+        }
         if self.scroll > self.deepest {
             (self.scroll, self.goal) = (self.deepest, None);
             self.dirty = true;

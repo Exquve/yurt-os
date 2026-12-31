@@ -33,8 +33,8 @@ pub struct Config {
     pub files: String,
     /// name, date, size or kind; a minus in front turns the order round
     pub order: String,
-    /// Address of the phone that was last used without a cable
-    pub phone: String,
+    /// Phones that were connected before, see `phone::Known`
+    pub phones: String,
 }
 
 pub const WALLPAPER: &str = "/usr/share/yurt/wallpaper.png";
@@ -75,7 +75,7 @@ impl Config {
             advanced: false,
             files: "large".into(),
             order: "name".into(),
-            phone: String::new(),
+            phones: String::new(),
         };
         for (k, v) in pairs(text) {
             match k {
@@ -108,7 +108,7 @@ impl Config {
                 "tasks" => c.advanced = v == "advanced",
                 "files" => c.files = v.into(),
                 "order" => c.order = v.into(),
-                "phone" => c.phone = v.into(),
+                "phones" => c.phones = v.into(),
                 "wallpaper" => c.wallpaper = v.into(),
                 _ => {}
             }

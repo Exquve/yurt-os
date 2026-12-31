@@ -72,7 +72,7 @@ Settings > Modules adds and removes optional parts. A module that is not added i
 |---|---|---|
 | Bluetooth | headphones, controllers, mice and keyboards; adds a page to Settings | 7 MB |
 | Controllers | inside Game mode: battery and a button test for PS4, PS5 and Xbox controllers, and full support in Steam. A controller on a cable also works without it | 1 MB |
-| Phone | an Android phone in a window: see it, use it with mouse and keyboard, copy and paste, over a cable or Wi-Fi ([scrcpy](https://github.com/Genymobile/scrcpy)) | 47 MB |
+| Phone | an Android phone inside the My phone window: see it, use it with mouse and keyboard, copy and paste, over a cable or Wi-Fi; phones are remembered (the part on the phone is [scrcpy](https://github.com/Genymobile/scrcpy)'s) | 12 MB |
 | iPhone | inside Phone: shows the screen of an iPhone or iPad over Wi-Fi, to look at only ([UxPlay](https://github.com/FDH2/UxPlay)) | 175 MB |
 | Game mode | while a game fills the only screen, other apps sleep, notifications wait and the processor runs at full speed | 36 MB |
 | NVIDIA graphics | NVIDIA's own driver from their Debian source, for GTX 16, RTX and newer cards; only offered with such a card, needs Secure Boot off | 1500 MB |

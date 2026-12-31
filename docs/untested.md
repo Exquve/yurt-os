@@ -14,7 +14,7 @@ If you do, please open an issue and tell what happened, whether it worked or not
 | Controllers: PS4, PS5, Xbox | Reading of recorded device lists and button events. The drivers are Linux' own | Every real controller, by cable and Bluetooth |
 | Controllers: PS3, 8BitDo, Switch, steering wheels | Nothing | Everything; the ones Linux knows should work by cable |
 | Printer module | A test page through a Brother driver to a pretend network printer | Every real printer |
-| Phone module: Android | scrcpy with a pretend phone that sends a picture | Every real phone, by cable and over Wi-Fi |
+| Phone module: Android | One real phone with scrcpy's own window; the new window only with a pretend phone that sends a picture | The new window with real phones, by cable and over Wi-Fi, its sound, Android 11 and older |
 | Phone module: iPhone | Adding, removing | Every real iPhone and iPad |
 | Flathub apps | Adding and removing one app in a container | Large apps, their updates |
 | Showing the screen to others | The question window | A real video call |
