@@ -631,6 +631,7 @@ pub fn remove(e: &Entry, program: bool, places: &[PathBuf], shut: bool, tell: im
             return s;
         }
         forget(&home, &e.id);
+        crate::apps::remember(&e.id, false);
     }
     let mut ok = true;
     for p in places.iter().filter(|p| e.places.iter().any(|o| o.path == **p)) {

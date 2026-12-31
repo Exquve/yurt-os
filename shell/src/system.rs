@@ -31,6 +31,13 @@ pub fn battery(sys: &str) -> Option<Battery> {
 }
 
 /// Minutes until the battery is empty, when the hardware tells its use.
+/// Whether Bluetooth is on; nothing without it.
+pub fn bluetooth(sys: &str) -> Option<bool> {
+    let all = std::fs::read_dir(format!("{sys}/class/rfkill")).ok()?;
+    let read = |p: &std::path::Path, f: &str| std::fs::read_to_string(p.join(f)).unwrap_or_default().trim().to_string();
+    all.flatten().map(|e| e.path()).find(|p| read(p, "type") == "bluetooth").map(|p| read(&p, "state") == "1")
+}
+
 pub fn battery_minutes(sys: &str) -> Option<u32> {
     fs::read_dir(format!("{sys}/class/power_supply")).ok()?.flatten().map(|e| e.path()).find_map(|p| {
         let n = |f: &str| read(p.join(f))?.parse::<f64>().ok();
@@ -136,8 +143,23 @@ pub struct Now {
 }
 
 pub fn now() -> Now {
+    local(time())
+}
+
+pub fn time() -> i64 {
     // SAFETY: a plain system call that returns the time.
-    local(unsafe { libc::time(std::ptr::null_mut()) })
+    unsafe { libc::time(std::ptr::null_mut()) }
+}
+
+/// The other way round: a time of the day, some days after `day`.
+pub fn seconds(day: &Now, after: usize, hour: u32, minute: u32) -> i64 {
+    // SAFETY: the structure lives on this stack; mktime puts a day beyond the end of the month right.
+    unsafe {
+        let mut tm = std::mem::zeroed::<libc::tm>();
+        (tm.tm_year, tm.tm_mon, tm.tm_mday) = (day.year - 1900, day.month as i32, day.day as i32 + after as i32);
+        (tm.tm_hour, tm.tm_min, tm.tm_isdst) = (hour as i32, minute as i32, -1);
+        libc::mktime(&mut tm)
+    }
 }
 
 /// Seconds since 1970 as a date and time here.

@@ -24,6 +24,25 @@ pub enum Page {
     About,
 }
 
+/// Every page: its name on the command line, its title, its icon.
+pub const PAGES: [(&str, &str, &str, Page); 15] = [
+    ("appearance", "Appearance", icons::PICTURE, Page::Look), ("screen", "Screen", icons::SCREEN, Page::Screen), ("sound", "Sound", icons::VOLUME, Page::Sound),
+    ("internet", "Internet", icons::GLOBE, Page::Internet), ("bluetooth", "Bluetooth", icons::BLUETOOTH, Page::Bluetooth), ("controllers", "Controllers", icons::PAD, Page::Controllers),
+    ("printers", "Printers", icons::PRINTER, Page::Printers), ("notifications", "Notifications", icons::BELL, Page::Notes), ("apps", "Apps", icons::GRID, Page::Apps),
+    ("storage", "Storage", icons::DISK, Page::Storage), ("modules", "Modules", icons::MODULES, Page::Modules), ("language", "Language", icons::DOCUMENT, Page::Language),
+    ("updates", "Updates", icons::RESTART, Page::Updates), ("time", "Time", icons::CLOCK, Page::Time), ("about", "About", icons::INFO, Page::About),
+];
+
+/// Pages of modules that are not here are not shown.
+pub fn shown(page: &str) -> bool {
+    match page {
+        "updates" => updates::here(),
+        "bluetooth" | "controllers" => modules::here(page),
+        "printers" => modules::here("printer"),
+        _ => true,
+    }
+}
+
 #[derive(Clone, PartialEq)]
 pub enum Act {
     Go(Page),
@@ -178,13 +197,13 @@ fn about() -> Vec<(&'static str, String)> {
 }
 
 impl Settings {
-    /// `page` is "modules", "storage" or empty; `app` is one to show on the storage page.
+    /// `page` is a name from `PAGES`, or empty; `app` is one to show on the storage page.
     pub fn new(_: &Wake, _: &Lang, page: &str, app: Option<String>) -> Self {
         let modules = page == "modules";
         Settings {
             storage: Storage { want: app, ..Default::default() },
             blue: None, pads: vec![], printers: None, test: None, ticks: 0,
-            page: if modules { Page::Modules } else if page == "storage" { Page::Storage } else { Page::Look }, config: Config::load(), pictures: vec![], asked: false, volume: None, outputs: vec![], light: None, languages: languages(), keyboard: config::keyboard(),
+            page: PAGES.iter().find(|p| p.0 == page && shown(page)).map_or(Page::Look, |p| p.3), config: Config::load(), pictures: vec![], asked: false, volume: None, outputs: vec![], light: None, languages: languages(), keyboard: config::keyboard(),
             zones: vec![], zone: String::new(), input: String::new(), failed: false, next_set: Instant::now(), pending: None, about: vec![], apps: vec![], modules: if modules { modules::all() } else { vec![] }, change: None, updates: updates::here().then(updates::read), asked_update: None, news: channel(),
         }
     }
@@ -368,14 +387,17 @@ impl App for Settings {
         "Settings"
     }
     fn every(&self) -> Option<Duration> {
-        self.pending.map(|_| Duration::from_millis(100)).or((self.page == Page::Controllers).then_some(Duration::from_millis(50))).or((self.working() || self.storage.working() || self.asked_update.is_some()).then_some(Duration::from_millis(400))).or((matches!(self.page, Page::Look | Page::Storage) && !self.asked).then_some(Duration::from_millis(1)))
+        self.pending.map(|_| Duration::from_millis(100)).or((self.page == Page::Controllers).then_some(Duration::from_millis(50))).or((self.working() || self.storage.working() || self.asked_update.is_some()).then_some(Duration::from_millis(400))).or((!self.asked).then_some(Duration::from_millis(1)))
     }
     fn tick(&mut self, cx: &mut Cx) -> bool {
         if !self.asked {
             self.pictures(cx, 158, 100);
-            if self.page == Page::Storage {
-                self.add_up(cx);
+            match self.page {
+                Page::Storage => self.add_up(cx),
+                Page::Look => {}
+                p => self.open(p, cx),
             }
+            return true;
         }
         if self.storage.working()
             && let (Some(old), Some((_, new @ State::Working(_)))) = (&mut self.storage.change, modules::state())
@@ -465,18 +487,7 @@ impl App for Settings {
         ui.text(l.t("Settings"), Weight::Semi, 19.0, 62.0, 36.0, Color::TEXT);
         ui.window_buttons(36.0);
         let mut y = 80.0;
-        let hidden = |p: Page| match p {
-            Page::Updates => self.updates.is_none(),
-            Page::Bluetooth => !modules::here("bluetooth"),
-            Page::Controllers => !modules::here("controllers"),
-            Page::Printers => !modules::here("printer"),
-            _ => false,
-        };
-        let all: Vec<_> = [
-            (icons::PICTURE, l.t("Appearance"), Page::Look), (icons::SCREEN, l.t("Screen"), Page::Screen), (icons::VOLUME, l.t("Sound"), Page::Sound),
-            (icons::GLOBE, l.t("Internet"), Page::Internet), (icons::BLUETOOTH, l.t("Bluetooth"), Page::Bluetooth), (icons::PAD, l.t("Controllers"), Page::Controllers), (icons::PRINTER, l.t("Printers"), Page::Printers), (icons::BELL, l.t("Notifications"), Page::Notes), (icons::GRID, l.t("Apps"), Page::Apps), (icons::DISK, l.t("Storage"), Page::Storage), (icons::MODULES, l.t("Modules"), Page::Modules), (icons::DOCUMENT, l.t("Language"), Page::Language),
-            (icons::RESTART, l.t("Updates"), Page::Updates), (icons::CLOCK, l.t("Time"), Page::Time), (icons::INFO, l.t("About"), Page::About),
-        ].into_iter().filter(|p| !hidden(p.2)).collect();
+        let all: Vec<_> = PAGES.iter().filter(|p| shown(p.0)).map(|p| (p.2, l.t(p.1), p.3)).collect();
         let step = ((ui.h - 96.0) / all.len() as f32).min(50.0);
         for (icon, name, p) in all {
             let (r, on) = (Rect::new(20.0, y, 236.0, step - 4.0), p == self.page);
@@ -527,9 +538,14 @@ impl App for Settings {
                 let (mid, next) = line(ui, y, l.t("Bar"), l.t("How the three parts at the bottom stand"), 340.0);
                 ui.choice(&[(l.t("Separate"), Act::Set("style", "separate")), (l.t("Joined"), Act::Set("style", "joined")), (l.t("Single"), Act::Set("style", "single"))], style, right, mid);
                 y = next;
-                let (mid, next) = line(ui, y, l.t("Motion"), l.t("Choose Reduced if the desktop stutters"), 260.0);
-                ui.choice(&[(l.t("Full"), Act::Set("motion", "full")), (l.t("Reduced"), Act::Set("motion", "reduced"))], c.reduced_motion as usize, right, mid);
+                let (mid, next) = line(ui, y, l.t("Motion"), l.t("Choose Reduced if the desktop stutters"), 340.0);
+                ui.choice(&[(l.t("Full"), Act::Set("motion", "full")), (l.t("Calm"), Act::Set("motion", "calm")), (l.t("Reduced"), Act::Set("motion", "reduced"))], if c.reduced_motion { 2 } else { c.calm as usize }, right, mid);
                 y = next;
+                if !c.reduced_motion {
+                    let (mid, next) = line(ui, y, l.t("Speed of motion"), "", 300.0);
+                    ui.choice(&[(l.t("Slow"), Act::Set("speed", "slow")), (l.t("Normal"), Act::Set("speed", "normal")), (l.t("Fast"), Act::Set("speed", "fast"))], c.speed as usize, right, mid);
+                    y = next;
+                }
                 let (mid, next) = line(ui, y, l.t("Text size"), l.t("Texts and buttons of the desktop"), 300.0);
                 let n = if c.size < 1.0 { 0 } else if c.size > 1.0 { 2 } else { 1 };
                 ui.choice(&[(l.t("Small"), Act::Set("size", "small")), (l.t("Normal"), Act::Set("size", "normal")), (l.t("Large"), Act::Set("size", "large"))], n, right, mid);
@@ -814,6 +830,12 @@ impl App for Settings {
                     ui.text(&v, Weight::Semi, 16.0, x + 160.0, y + 20.0, Color::TEXT);
                     y += 44.0;
                 }
+                // whose work is in the desktop itself
+                y += 14.0;
+                let t = format!("{}: Smooth (GPL-3.0), Figtree (OFL)", l.t("Made by others, with thanks"));
+                let t = ui.fit(&t, Weight::Regular, 12.5, right - x);
+                ui.text(&t, Weight::Regular, 12.5, x, y, Color::SOFT.alpha(0.6));
+                y += 20.0;
             }
         }
         if self.failed {

@@ -176,28 +176,27 @@ pub fn with_types(lang: &str) -> Vec<(App, String)> {
     v
 }
 
-/// Positions of the apps that fit the typed text, names that start with it first.
-pub fn search(all: &[App], text: &str) -> Vec<usize> {
-    let t = fold(text.trim());
-    let mut hits: Vec<(usize, usize)> = all
-        .iter()
-        .enumerate()
-        .filter_map(|(i, a)| {
-            let n = fold(&a.name);
-            let rank = if n.starts_with(&t) {
-                0
-            } else if n.split_whitespace().any(|w| w.starts_with(&t)) {
-                1
-            } else if n.contains(&t) || a.id.to_lowercase().contains(&t) {
-                2
-            } else {
-                return None;
-            };
-            Some((rank, i))
-        })
-        .collect();
-    hits.sort();
-    hits.into_iter().map(|h| h.1).collect()
+fn recent_file() -> Option<PathBuf> {
+    let state = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/state")))?;
+    Some(state.join("yurt/recent"))
+}
+
+/// Apps that were started last, the newest first.
+pub fn recent() -> Vec<String> {
+    recent_file().and_then(|f| fs::read_to_string(f).ok()).unwrap_or_default().lines().take(12).map(String::from).collect()
+}
+
+/// Remembers a start, or forgets an app that was removed.
+pub fn remember(id: &str, stays: bool) {
+    let old = recent();
+    if id.contains('\n') || !stays && !old.iter().any(|o| o == id) || stays && old.first().is_some_and(|o| o == id) {
+        return;
+    }
+    let new: Vec<&str> = stays.then_some(id).into_iter().chain(old.iter().map(String::as_str).filter(|o| *o != id)).take(12).collect();
+    if let Some(f) = recent_file() {
+        let _ = f.parent().map(fs::create_dir_all);
+        let _ = fs::write(f, new.join("\n") + "\n");
+    }
 }
 
 pub fn icon_png(name: &str) -> Option<Vec<u8>> {
@@ -297,21 +296,14 @@ mod tests {
         assert_eq!(split("a 100%% \"\""), ["a", "100%", ""]);
     }
     #[test]
+    fn hidden_and_terminal() {
+        assert!(!parse("a", "[Desktop Entry]\nExec=a\nNoDisplay=true", "en").unwrap().listed);
+        assert_eq!(parse("a", "[Desktop Entry]\nExec=top\nTerminal=true", "en").unwrap().exec, ["foot", "-e", "top"]);
+    }
+    #[test]
     fn window_of_a_program() {
         let t = "[Desktop Entry]\nName=Racer\nExec=/usr/games/etr %U\n[Desktop Action x]\nExec=other\n";
         assert!(starts(t, "etr") && starts(t, "ETR") && !starts(t, "other") && !starts(t, "racer"));
-    }
-    #[test]
-    fn menu_search() {
-        let app = |n: &str| parse(&n.to_lowercase(), &format!("[Desktop Entry]\nName={n}\nExec=a"), "en").unwrap();
-        let all = [app("Müzik Çalar"), app("Google Chrome"), app("Çizim"), app("IRC")];
-        assert_eq!(search(&all, "muz"), [0]);
-        assert_eq!(search(&all, "chr"), [1]);
-        assert_eq!(search(&all, "c"), [2, 0, 1, 3]);
-        assert_eq!(search(&all, " "), [0, 1, 2, 3]);
-        assert!(search(&all, "zzz").is_empty());
-        assert!(!parse("a", "[Desktop Entry]\nExec=a\nNoDisplay=true", "en").unwrap().listed);
-        assert_eq!(parse("a", "[Desktop Entry]\nExec=top\nTerminal=true", "en").unwrap().exec, ["foot", "-e", "top"]);
     }
     #[test]
     fn no_paths_as_ids() {

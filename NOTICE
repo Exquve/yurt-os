@@ -12,5 +12,10 @@ Additional term under section 7(b) of the GNU GPL version 3:
   "Based on Yurt OS" in the Appropriate Legal Notices they display. In a
   graphical system that is the About page of its settings.
 
+Parts of the shell (the springs of the motion, the sums and the search of the
+menu, and the look of its panels) are adapted from Smooth, GPL-3.0-only,
+Copyright (C) the Smooth contributors: https://github.com/fursonek/smooth and
+https://github.com/laroping/smooth-desktop. The adapted files say so.
+
 Images built from this repository also contain Debian packages, which keep
 their own licenses.

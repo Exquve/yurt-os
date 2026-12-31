@@ -9,6 +9,8 @@ impl Color {
     pub const TEXT: Color = Color(243, 241, 236, 1.0);
     pub const SOFT: Color = Color(180, 194, 193, 1.0);
     pub const ACCENT: Color = Color(244, 167, 106, 1.0);
+    /// On the accent colour and on white
+    pub const DARK: Color = Color(30, 19, 11, 1.0);
     pub const PALE: Color = Color(243, 241, 236, 0.18);
     pub const EDGE: Color = Color(255, 255, 255, 0.14);
     pub fn alpha(self, a: f32) -> Color {

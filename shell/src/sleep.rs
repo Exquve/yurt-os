@@ -152,6 +152,7 @@ pub fn end_helpers() {
 pub fn start(app: &App, file: Option<String>) {
     // a sleeping copy of it could not answer the new one
     wake(&app.id);
+    apps::remember(&app.id, true);
     let mut cmd = vec![];
     if base().is_dir() && Path::new("/usr/bin/systemd-run").exists() {
         let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
@@ -205,6 +206,23 @@ fn sounding(dump: &str) -> HashSet<u32> {
         .flat_map(|o| [field(o, "application.process.id"), field(o, "client.id").and_then(|c| clients.get(&c).copied())])
         .flatten()
         .collect()
+}
+
+/// The numbers of the streams that these processes play, from `pw-dump`.
+fn streams(dump: &str, of: &HashSet<u32>) -> Vec<u32> {
+    let all: Vec<&str> = dump.split("\n  }").filter(|o| o.contains("\"media.class\": \"Stream/Output/Audio\"")).collect();
+    let id = |o: &str| o.split_once("\"id\":")?.1.trim_start().split(|c: char| !c.is_ascii_digit()).next()?.parse().ok();
+    // the clients of the whole list belong to the streams, so each stream is looked at together with them
+    let clients = dump.split("\n  }").filter(|o| o.contains("PipeWire:Interface:Client")).collect::<Vec<_>>().join("\n  }");
+    all.iter().filter(|o| sounding(&format!("{clients}\n  }}{o}")).iter().any(|p| of.contains(p))).filter_map(|o| id(o)).collect()
+}
+
+/// The streams of an app that is open.
+pub fn sounds(id: &str) -> Vec<u32> {
+    let groups: Vec<PathBuf> = [prefix(id), format!("app-flatpak-{id}-")].iter().flat_map(|p| groups(&base(), p)).collect();
+    let of: HashSet<u32> = groups.iter().flat_map(|g| read(g.join("cgroup.procs")).lines().filter_map(|p| p.parse().ok()).collect::<Vec<u32>>()).collect();
+    let Ok(o) = Command::new("pw-dump").stderr(Stdio::null()).output() else { return vec![] };
+    streams(&String::from_utf8_lossy(&o.stdout), &of)
 }
 
 /// `None` when the sound system does not answer: then nothing is certain.
@@ -364,6 +382,7 @@ mod tests {
   }
 ]"#;
         assert_eq!(sounding(d), HashSet::from([1234, 77]));
+        assert_eq!((streams(d, &HashSet::from([1234])), streams(d, &HashSet::from([77, 9]))), (vec![50], vec![]));
         assert!(sounding("").is_empty());
     }
 }

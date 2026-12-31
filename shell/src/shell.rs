@@ -2,7 +2,7 @@
 //! show what is happening. Nothing is drawn while nothing changes.
 use crate::{
     apps, bus::{Bus, Event, Note, Track}, config::{Config, Style}, control, draw::{Photo, Canvas, Color, Image, Ink, Rect, Weight},
-    icons, lang::Lang, motion::{self, Spring, Tone}, night::Night, clip::Clip, sleep::{self, Sleep}, system::{self, Net}, windows::{HasWindows, Window, Windows},
+    icons, lang::Lang, motion::{self, Spring, Tone}, night::Night, clip::Clip, sleep::{self, Sleep}, todo::Todo, system::{self, Net}, windows::{HasWindows, Window, Windows},
 };
 use panel::{Act, Kind, Panel};
 use smithay_client_toolkit::{
@@ -25,6 +25,7 @@ use wayland_protocols_wlr::data_control::v1::client::{zwlr_data_control_device_v
 use wayland_protocols_wlr::gamma_control::v1::client::{zwlr_gamma_control_manager_v1::ZwlrGammaControlManagerV1, zwlr_gamma_control_v1::ZwlrGammaControlV1};
 use wayland_protocols_wlr::foreign_toplevel::v1::client::zwlr_foreign_toplevel_manager_v1::ZwlrForeignToplevelManagerV1;
 
+mod menu;
 mod panel;
 
 // design sizes, for a screen 1080 pixels high
@@ -40,6 +41,8 @@ enum View {
     MusicOpen,
     Volume,
     Light,
+    /// How loud one app is, by its name
+    AppSound(String),
     Note { note: Note, icon: Option<&'static str> },
 }
 
@@ -67,6 +70,31 @@ struct Item {
     icon: Option<Image>,
     lift: Spring,
     show: Spring,
+}
+
+/// A timer that counts down, plain or with silence around it.
+pub struct Timer {
+    ends: Instant,
+    total: u32,
+    /// What was left when it was paused
+    waits: Option<Duration>,
+    focus: bool,
+    /// Whether notifications were silent before
+    quiet: bool,
+}
+impl Timer {
+    fn rest(&self) -> Duration {
+        self.waits.unwrap_or_else(|| self.ends.saturating_duration_since(Instant::now()))
+    }
+    fn left(&self) -> u32 {
+        self.rest().as_secs_f32().ceil() as u32
+    }
+    fn pause(&mut self) {
+        match self.waits.take() {
+            Some(d) => self.ends = Instant::now() + d,
+            None => self.waits = Some(self.rest()),
+        }
+    }
 }
 
 pub struct Shell {
@@ -156,6 +184,16 @@ pub struct Shell {
     traces: Option<crate::storage::Watch>,
     fresh: Vec<std::path::PathBuf>,
     look: Option<Instant>,
+    timer: Option<Timer>,
+    /// What the timer is set to
+    minutes: u32,
+    todo: Vec<Todo>,
+    /// Until when the to-do list was looked at
+    told: i64,
+    /// When to take a picture of the screen
+    shoot: Option<Instant>,
+    second: u32,
+    app_x: Spring,
 }
 
 pub fn run() -> Result<(), String> {
@@ -246,6 +284,13 @@ pub fn run() -> Result<(), String> {
         traces: crate::storage::Watch::new(),
         fresh: vec![],
         look: None,
+        timer: None,
+        minutes: 10,
+        todo: crate::todo::load(),
+        told: system::time(),
+        shoot: None,
+        second: 0,
+        app_x: Spring::at(0.0),
     };
     s.quiet = s.config.quiet;
     crate::modules::full_speed(false);
@@ -277,7 +322,7 @@ pub fn run() -> Result<(), String> {
             drop(guard);
         }
         if fds[1].revents != 0 {
-            let mut b = [0u8; 64];
+            let mut b = [0u8; 256];
             while let Ok(n) = socket.recv(&mut b) {
                 s.command(&String::from_utf8_lossy(&b[..n]));
             }
@@ -475,6 +520,15 @@ impl Shell {
                     self.show(View::Light);
                 }
             }
+            Some(&"app-volume") => {
+                let id = p.get(2).copied().unwrap_or_default();
+                let name = self.items.iter().find(|i| i.id == id).and_then(|i| i.app.as_ref()).map_or(id.to_string(), |a| a.name.clone());
+                if !matches!(&self.show_until, Some((View::AppSound(n), _)) if *n == name) {
+                    self.app_x.jump(n(1) as f32 / 100.0);
+                }
+                self.app_x.to(n(1) as f32 / 100.0);
+                self.show(View::AppSound(name));
+            }
             Some(&"reload") => self.reload(),
             // the picture of the song has arrived
             Some(&"art") => self.art = None,
@@ -499,7 +553,7 @@ impl Shell {
     /// The settings file changed.
     fn reload(&mut self) {
         let new = Config::load();
-        self.quiet = new.quiet;
+        self.quiet = new.quiet || self.timer.as_ref().is_some_and(|t| t.focus);
         self.night(new.night);
         if new.language != self.config.language {
             self.lang = Lang::load(&new.language);
@@ -578,6 +632,42 @@ impl Shell {
         self.dirty = true;
     }
 
+    // ---- timer and to-do list ----
+
+    fn begin(&mut self, minutes: u32, focus: bool) {
+        self.end_timer();
+        let all = Duration::from_secs(minutes as u64 * 60);
+        self.timer = Some(Timer { ends: Instant::now() + all, total: minutes * 60, waits: None, focus, quiet: self.quiet });
+        self.quiet |= focus;
+        self.dirty = true;
+    }
+    fn end_timer(&mut self) {
+        if let Some(t) = self.timer.take().filter(|t| t.focus) {
+            self.quiet = t.quiet;
+        }
+        self.dirty = true;
+    }
+    fn keep_todo(&mut self) {
+        if let Err(e) = crate::todo::save(&mut self.todo) {
+            eprintln!("yurt-shell: the to-do list: {e}");
+        }
+    }
+    /// What has become due since the last look.
+    fn remind(&mut self) {
+        let now = system::time();
+        let due: Vec<Todo> = self.todo.iter().filter(|t| t.at.is_some_and(|a| a > self.told && a <= now)).cloned().collect();
+        self.told = now;
+        for t in due {
+            let d = system::local(t.at.unwrap_or(now));
+            self.stay(t.what, format!("{:02}:{:02}", d.hour, d.minute), icons::CLOCK);
+        }
+    }
+    /// A notice that waits for a click.
+    fn stay(&mut self, title: String, body: String, icon: &'static str) {
+        self.notes.push((View::Note { note: Note { id: 0, title, body, opens: false, time: None }, icon: Some(icon) }, None));
+        self.dirty = true;
+    }
+
     fn read_status(&mut self) {
         let hidden = self.hidden();
         let visible: Vec<_> = self.items.iter().filter(|i| !hidden.is_empty() && i.open > 0 && !hidden.iter().any(|h| h.eq_ignore_ascii_case(&i.id))).filter_map(|i| apps::program(i.app.as_ref()?.exec.first()?)).collect();
@@ -617,6 +707,7 @@ impl Shell {
         if clock.minute != self.minute {
             self.minute = clock.minute;
             self.dirty = true;
+            self.remind();
         }
         if now >= self.next_status {
             self.next_status = now + Duration::from_secs(10);
@@ -624,6 +715,31 @@ impl Shell {
         }
         let mut wake = self.next_status.min(now + Duration::from_secs(60 - clock.second.min(59) as u64));
 
+        if let Some((rest, waits)) = self.timer.as_ref().map(|t| (t.rest(), t.waits.is_some())) {
+            if rest.is_zero() {
+                let l = Lang::load_apps(&self.config.language);
+                let focus = self.timer.as_ref().is_some_and(|t| t.focus);
+                self.end_timer();
+                self.stay(l.t("Time is up").into(), l.t(if focus { "Take a short break" } else { "Your timer has ended" }).into(), icons::CLOCK);
+            } else if !waits {
+                // the number changes once a second
+                let next = Duration::from_nanos(rest.subsec_nanos() as u64) + Duration::from_millis(5);
+                wake = wake.min(now + next);
+                let left = rest.as_secs() as u32;
+                if left != self.second {
+                    self.second = left;
+                    self.dirty |= self.view == View::Clock || self.is_open(Kind::Day);
+                }
+            }
+        }
+        if let Some(t) = self.shoot {
+            if now >= t {
+                self.shoot = None;
+                self.own(&["screenshot"]);
+            } else {
+                wake = wake.min(t);
+            }
+        }
         if self.show_until.as_ref().is_some_and(|s| now >= s.1) {
             self.show_until = None;
             self.dirty = true;
@@ -715,14 +831,14 @@ impl Shell {
         }
         if self.waiting_frame {
             // the window manager says when to go on; when the bar is hidden it says nothing
-            let other = [self.held.as_ref().map(|h| h.2), self.pending.map(|_| self.next_set), self.end_helpers, self.look].into_iter().flatten().min();
+            let other = [self.held.as_ref().map(|h| h.2), self.pending.map(|_| self.next_set), self.shoot, self.end_helpers, self.look].into_iter().flatten().min();
             return other.map_or(self.next_status, |o| o.min(self.next_status)).saturating_duration_since(now);
         }
         wake.saturating_duration_since(now)
     }
 
     fn moving(&self) -> bool {
-        [&self.left_w, &self.pill_w, &self.pill_h, &self.right_w, &self.fade, &self.volume_x, &self.light_x].iter().any(|s| s.moving())
+        [&self.left_w, &self.pill_w, &self.pill_h, &self.right_w, &self.fade, &self.volume_x, &self.light_x, &self.app_x].iter().any(|s| s.moving())
             || self.items.iter().any(|i| i.lift.moving() || i.show.moving())
             || self.panel_moving()
     }
@@ -755,7 +871,7 @@ impl Shell {
         }
         self.first = false;
         let r = self.config.reduced_motion;
-        for sp in [&mut self.left_w, &mut self.pill_w, &mut self.pill_h, &mut self.right_w, &mut self.fade, &mut self.volume_x, &mut self.light_x] {
+        for sp in [&mut self.left_w, &mut self.pill_w, &mut self.pill_h, &mut self.right_w, &mut self.fade, &mut self.volume_x, &mut self.light_x, &mut self.app_x] {
             sp.step(dt, r);
         }
         for i in &mut self.items {
@@ -985,17 +1101,29 @@ impl Shell {
                 let n = system::now();
                 let (t, d) = (format!("{:02}:{:02}", n.hour, n.minute), self.lang.date(n.weekday, n.day, n.month));
                 let tw = self.ink.width(&t, Weight::Semi, 24.0 * s);
+                let end = 68.0 * s + tw + self.ink.width(&d, Weight::Medium, 17.0 * s);
+                // a timer stands beside the date; its place does not change with every number
+                let timer = self.timer.as_ref().map(|t| (panel::clock(t.left()), t.focus, t.waits.is_some()));
+                let more = timer.as_ref().map_or(0.0, |t| 42.0 * s + self.ink.width(&t.0.replace(|c: char| c.is_ascii_digit(), "0"), Weight::Semi, 18.0 * s));
                 if let Some((cv, a)) = cv {
+                    if let Some((t, focus, waits)) = timer {
+                        let c = if waits { Color::SOFT } else { Color::ACCENT }.alpha(a);
+                        self.ink.icon(cv, if focus { icons::TARGET } else { icons::CLOCK }, 18.0 * s, x + end - 12.0 * s, mid - 9.0 * s, c);
+                        self.ink.text(cv, &t, Weight::Semi, 18.0 * s, x + end + 14.0 * s, mid, c);
+                    }
                     self.ink.text(cv, &t, Weight::Semi, 24.0 * s, x + 28.0 * s, mid, Color::TEXT.alpha(a));
                     self.ink.text(cv, &d, Weight::Medium, 17.0 * s, x + 40.0 * s + tw, mid + s, Color::SOFT.alpha(a));
                 }
-                (68.0 * s + tw + self.ink.width(&d, Weight::Medium, 17.0 * s), BAR * s)
+                (end + more, BAR * s)
             }
-            View::Volume | View::Light => {
+            View::Volume | View::Light | View::AppSound(_) => {
                 let light = *v == View::Light;
-                let value = if light { self.light_x } else { self.volume_x };
-                let number = ((value.target * 100.0).round() as u32).to_string();
-                let nw = self.ink.width(&number, Weight::Semi, 26.0 * s);
+                let value = match v { View::Light => self.light_x, View::Volume => self.volume_x, _ => self.app_x };
+                let (number, size) = match v {
+                    View::AppSound(name) => (self.ink.fit(name, Weight::Semi, 18.0 * s, 200.0 * s), 18.0),
+                    _ => (((value.target * 100.0).round() as u32).to_string(), 26.0),
+                };
+                let nw = self.ink.width(&number, Weight::Semi, size * s);
                 let mut pen = 26.0 * s;
                 if light {
                     if let Some((cv, a)) = &mut cv {
@@ -1004,7 +1132,7 @@ impl Shell {
                     pen += 42.0 * s;
                 }
                 if let Some((cv, a)) = cv {
-                    self.ink.text(cv, &number, Weight::Semi, 26.0 * s, x + pen, mid, Color::TEXT.alpha(a));
+                    self.ink.text(cv, &number, Weight::Semi, size * s, x + pen, mid, Color::TEXT.alpha(a));
                     let muted = !light && value.target <= 0.0;
                     for i in 0..motion::BARS {
                         let full = motion::bar_fill(i, value.x);
@@ -1252,6 +1380,15 @@ impl PointerHandler for Shell {
                     let d = if vertical.absolute != 0.0 { vertical.absolute } else { vertical.discrete as f64 };
                     if d != 0.0 {
                         self.own(&["volume", if d < 0.0 { "up" } else { "down" }]);
+                    }
+                }
+                // the wheel over an app changes only that app
+                PointerEventKind::Axis { vertical, .. } if self.mouse.is_some() && let Some(Hit::App(n)) = after => {
+                    let d = if vertical.absolute != 0.0 { vertical.absolute } else { vertical.discrete as f64 };
+                    let now = Instant::now();
+                    if d != 0.0 && now >= self.next_set && self.items.get(n).is_some_and(|i| i.open > 0) {
+                        self.next_set = now + Duration::from_millis(120);
+                        self.own(&["volume", "app", &self.items[n].id, if d < 0.0 { "up" } else { "down" }]);
                     }
                 }
                 _ => {}

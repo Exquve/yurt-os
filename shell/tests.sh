@@ -20,6 +20,7 @@ point 640 678; wlrctl pointer click left; timeout 3 tail --pid=$N -f /dev/null; 
 head -c 200000 /dev/urandom | base64 -w0 | head -c 100000 | xargs -0 -n1 notify-send X 2>/dev/null; notify-send -t 1 " " ""; sleep .5; kill -0 $P; check $? = 0 "survives a huge and an empty notification"
 key(){ wtype -s 300 "$@"; sleep .5; }
 "$1" open menu; sleep .6; shot menu; key foot -s 300 -k Return; sleep .6; check "$(wlrctl toplevel list | grep -c foot)" = 2 "the menu finds and starts an app"
+mkdir -p "$T/Kept"; "$1" open menu; sleep .6; key kept -s 500 -k Return; sleep .8; check "$(wlrctl toplevel list | grep -c -i files)" = 1 "the menu finds and opens a folder"; pkill -f "^$1 files $T/Kept"
 "$1" open control; sleep .8; shot control; key -k Escape
 "$1" open day; sleep .8; shot day; key -k Escape; sleep .5
 for PY in python3 /usr/bin/python3 /usr/bin/python3.12; do "$PY" -c 'import dbus, gi' 2>/dev/null && break; PY=; done

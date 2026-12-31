@@ -10,6 +10,9 @@ pub enum Style {
 pub struct Config {
     pub style: Style,
     pub reduced_motion: bool,
+    /// Motion without a swing, and how fast: 0 slow, 1 normal, 2 fast
+    pub calm: bool,
+    pub speed: u8,
     pub language: String,
     pub pins: Vec<String>,
     pub volume: bool,
@@ -60,6 +63,8 @@ impl Config {
         let mut c = Config {
             style: Style::Joined,
             reduced_motion: false,
+            calm: false,
+            speed: 1,
             language: "en".into(),
             pins: ["google-chrome", "yurt-files", "yurt-settings", "foot", "yurt-install"].map(String::from).into(),
             volume: true,
@@ -86,7 +91,8 @@ impl Config {
                         _ => Style::Joined,
                     }
                 }
-                "motion" => c.reduced_motion = v == "reduced",
+                "motion" => (c.reduced_motion, c.calm) = (v == "reduced", v == "calm"),
+                "speed" => c.speed = match v { "slow" => 0, "fast" => 2, _ => 1 },
                 "language" => c.language = v.into(),
                 "pins" => c.pins = list(v),
                 "awake" => c.awake = list(v),
@@ -117,7 +123,9 @@ impl Config {
     }
 
     pub fn load() -> Self {
-        Self::parse(&std::fs::read_to_string(path()).unwrap_or_default())
+        let c = Self::parse(&std::fs::read_to_string(path()).unwrap_or_default());
+        crate::motion::choose(c.calm, c.speed);
+        c
     }
 }
 

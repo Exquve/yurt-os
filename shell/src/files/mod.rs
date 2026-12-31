@@ -186,6 +186,27 @@ pub fn space(p: &Path) -> Option<(u64, u64)> {
     }
 }
 
+/// The app that opens a file, the user's choice first.
+pub fn opener(p: &Path, all: &[(apps::App, String)]) -> Option<apps::App> {
+    let kind = match mime(&ending(p)) {
+        "application/octet-stream" if ops::is_text(p) => "text/plain",
+        k => k,
+    };
+    let opens = |k: &str| all.iter().find(|a| a.1.split(';').any(|m| m == k)).map(|a| a.0.clone());
+    opens(kind).or_else(|| kind.starts_with("text/").then(|| opens("text/plain")).flatten())
+}
+
+/// A sign for a file by its name alone.
+pub fn sign(name: &str, folder: bool) -> &'static str {
+    match mime(&ending(Path::new(name))) {
+        _ if folder => icons::FOLDER,
+        k if k.starts_with("image/") => icons::PICTURE,
+        k if k.starts_with("audio/") => icons::MUSIC,
+        k if k.starts_with("video/") => icons::VIDEO,
+        _ => icons::DOCUMENT,
+    }
+}
+
 fn ending(p: &Path) -> String {
     p.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase()
 }
@@ -445,14 +466,8 @@ impl Files {
         if ops::is_archive(&it.name) {
             return self.run(Do::Extract, cx);
         }
-        let kind = match mime(&ending(&it.path)) {
-            "application/octet-stream" if ops::is_text(&it.path) => "text/plain",
-            k => k,
-        };
         let all = self.apps.get_or_insert_with(|| apps::with_types(&Config::load().language));
-        let opens = |k: &str| all.iter().find(|a| a.1.split(';').any(|m| m == k)).map(|a| a.0.clone());
-        let any_text = kind.starts_with("text/").then(|| opens("text/plain")).flatten();
-        match opens(kind).or(any_text) {
+        match opener(&it.path, all) {
             Some(a) => crate::sleep::start(&a, Some(it.path.to_string_lossy().into_owned())),
             None => self.message = Some(cx.lang.t("No installed app opens this file").into()),
         }

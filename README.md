@@ -92,6 +92,10 @@ A module is a short file in `measure/overlay/usr/share/yurt/modules` that names 
 
 Files never writes over an existing file: a name that is taken gets a number. Deleting moves to the trash; only the trash can delete for good, and it asks twice.
 
+**The menu** searches apps, pages of Settings, your files and the web, and does sums such as `3x(4.5+2)`. `=` is not needed. Files are looked up only while you search; there is no index and nothing runs in the background.
+**The clock** opens the calendar, the player, a timer, Focus (25 minutes without notifications), notifications and a to-do list. `call the bank 17:30` or `tomorrow 9:15 dentist` reminds you at that time while you are signed in.
+**The wheel** over an open app in the bar changes the volume of that app only.
+
 A closed panel or app uses no memory. Volume and brightness keys and the shortcuts above run `yurt-shell` commands; `yurt-shell help` lists them. The shell draws by itself without a UI toolkit, and does nothing while nothing changes. In our tests it used under 6 MB of RAM.
 
 Building needs `libxkbcommon-dev` and `pkg-config`.
@@ -105,7 +109,8 @@ Settings are in `~/.config/yurt/shell.conf`, one `key = value` per line:
 | Key | Values |
 |---|---|
 | `style` | `joined` (default), `separate`, `single` |
-| `motion` | `full` (default), `reduced` |
+| `motion` | `full` (default, with a light swing), `calm` (without it), `reduced` |
+| `speed` | speed of motion: `slow`, `normal` (default), `fast` |
 | `language` | `en` (default), `de`, `es`, `fr`, `it`, `tr` |
 | `size` | `small`, `normal` (default), `large` |
 | `wallpaper` | path of a PNG or JPEG picture, or a colour such as `#1f3f4a` |

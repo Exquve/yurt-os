@@ -42,6 +42,20 @@ fn volume(what: &str, value: Option<u32>) -> Result<(), String> {
     Ok(())
 }
 
+/// How loud one app is, for all it plays.
+fn app_volume(id: &str, what: &str) -> Result<(), String> {
+    let step = match what { "up" => "5%+", "down" => "5%-", _ => return Err("volume app APP up or down".into()) };
+    let mut now = None;
+    for n in crate::sleep::sounds(id).iter().map(u32::to_string) {
+        let _ = Command::new("wpctl").args(["set-volume", "-l", "1.0", &n, step]).status();
+        let o = Command::new("wpctl").args(["get-volume", &n]).output().map_err(|e| format!("wpctl: {e}"))?;
+        now = now.max(parse_volume(&String::from_utf8_lossy(&o.stdout)));
+    }
+    let (n, _) = now.ok_or("this app plays nothing")?;
+    tell(&format!("app-volume {n} {id}"));
+    Ok(())
+}
+
 /// The next step on a scale of 5, never fully dark: percent and the screen's own value.
 /// Always moves by at least one of the screen's steps, some screens have only a few.
 pub fn next_light(now: u32, max: u32, up: bool) -> (u32, u32) {
@@ -82,6 +96,7 @@ fn light(what: &str, value: Option<u32>) -> Result<(), String> {
 
 pub fn run(args: &[String]) -> Result<(), String> {
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["volume", "app", id, w] => app_volume(id, w),
         ["volume", w] => volume(w, None),
         ["light", w] => light(w, None),
         ["volume", w, n] => volume(w, n.parse().ok()),
@@ -132,7 +147,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         // the screen is locked before the computer sleeps, see yurt-lock
         ["power", "sleep"] => power("suspend"),
         ["power", "restart"] => power("reboot"),
-        _ => Err("Usage: yurt-shell [volume up|down|mute|read|set N] [light up|down|set N] [open menu|control|day] [power off|restart|sleep] [lock] [tasks|settings [modules|storage [APP]]|phone|install|store|files [folder]|view FILE|text [FILE]] [wallpaper] [screenshot [area]] [start APP] [remove APP [stop]] [awake]".into()),
+        _ => Err("Usage: yurt-shell [volume up|down|mute|read|set N|app APP up|down] [light up|down|set N] [open menu|control|day] [power off|restart|sleep] [lock] [tasks|settings [PAGE|storage [APP]]|phone|install|store|files [folder]|view FILE|text [FILE]] [wallpaper] [screenshot [area]] [start APP] [remove APP [stop]] [awake]".into()),
     }
 }
 

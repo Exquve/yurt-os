@@ -40,7 +40,10 @@ state(){ for a in "$@"; do g=$(ls -d $A/app-yurt-${a/-/?x2d}-*.scope 2>/dev/null
 other(){ echo "x$S mover $(cat $A/app-com.example.Other-*.scope/cgroup.freeze)" >> $O; sync; }
 say(){ echo "$@" >> $O; sync; }
 sleep 5; for a in quiet-one busy loud keep writes mover parent; do yurt-shell start $a; sleep 1; done; sleep 15; S=-early; state quiet-one busy loud keep writes parent; other
-sleep 110; S=-late; state quiet-one busy loud keep writes parent; other
+# the wheel over an app: only that app gets quieter
+main=$(wpctl get-volume @DEFAULT_AUDIO_SINK@); V=no; for _ in 1 2 3 4 5 6; do yurt-shell volume app loud down && { V=yes; break; }; sleep .7; done
+say "app-volume $V $(yurt-shell volume app keep down 2>/dev/null && echo wrong || echo silent) $([ "$main" = "$(wpctl get-volume @DEFAULT_AUDIO_SINK@)" ] && echo same || echo changed) $(wpctl status | grep -A30 Streams | tr '\n' ' ')"
+sleep 100; S=-late; state quiet-one busy loud keep writes parent; other
 /opt/mover/mover --app-id=second sleep 60 & for _ in $(seq 30); do [ "$(cat $A/app-com.example.Other-*.scope/cgroup.freeze)" = 0 ] && break; sleep 1; done; S=-called; other
 for a in busy loud keep writes parent; do systemctl --user stop "app-yurt-$a-*"; done; pkill mover; pkill child; sleep 3; say ready # only quiet-one is left for Alt+Tab
 for _ in $(seq 40); do [ "$(cat $A/app-yurt-quiet*/cgroup.freeze)" = 0 ] && { say woke; break; }; sleep 1; done
@@ -59,6 +62,7 @@ until_ ^off 200; from=$SECONDS; for ((i=0;i<40;i++)); do kill -0 $Q 2>/dev/null 
 mcopy -n -i "$T/usb.img@@$((66*1048576))" ::sleep.txt ::desktop.txt "$T/" 2>/dev/null; cat "$T/sleep.txt"
 st(){ awk -v a="$1" -v b="$2" '$1~a"$" && $2==b{print $3; exit}' "$T/sleep.txt"; }
 for a in quiet-one busy loud keep writes mover parent; do check "$a is awake at first" "$(st early $a)" 0; done
+check "the volume of one app changes alone" "$(awk '/^app-volume/{print $2,$3,$4}' "$T/sleep.txt")" "yes silent same"
 check "a quiet app sleeps" "$(st late quiet-one)" 1
 check "an app that moved to its own scope sleeps" "$(st late mover)" 1
 for a in busy loud keep writes parent; do check "$a stays awake" "$(st late $a)" 0; done

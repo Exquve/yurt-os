@@ -1,7 +1,9 @@
 //! The parts that open from the bar: menu, control panel and day panel. A panel exists only while
 //! it is open: its lists, pictures and connections are gone when it closes.
 use super::*;
-use crate::{night, wifi::{Network, Wifi}};
+use super::menu::List;
+use crate::{find::Thing, night, wifi::{Network, Wifi}};
+use std::sync::mpsc::Receiver;
 use smithay_client_toolkit::{seat::keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers, RawModifiers}, shell::wlr_layer::KeyboardInteractivity};
 use smithay_client_toolkit::reexports::client::protocol::wl_keyboard;
 
@@ -21,7 +23,19 @@ impl Kind {
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Act {
-    Start(usize),
+    /// A place in the list of the menu
+    Choose(usize),
+    Focus,
+    Shot,
+    Blue,
+    /// More or fewer minutes for the timer
+    Minutes(i32),
+    Begin,
+    Wait,
+    End,
+    /// The to-do list instead of the notifications
+    Tab(bool),
+    Done(usize),
     PowerMenu,
     Lock,
     Sleep,
@@ -56,19 +70,35 @@ pub struct Panel {
     size: (u32, u32),
     pub show: Spring,
     pub closing: bool,
-    height: Spring,
+    pub height: Spring,
     fresh: bool,
     hits: Vec<(Rect, Act)>,
-    cards: Vec<Rect>,
+    pub cards: Vec<Rect>,
     drawn: Rect,
-    hover: Option<Act>,
+    pub hover: Option<Act>,
     pub drag: Option<Act>,
-    apps: Vec<(apps::App, Option<Option<Image>>)>,
-    found: Vec<usize>,
-    input: String,
-    pick: usize,
-    scroll: Spring,
-    power: bool,
+    /// Apps, and their pictures in two sizes once they were seen
+    pub apps: Vec<(apps::App, [Option<Option<Image>>; 2])>,
+    pub list: List,
+    pub input: String,
+    pub pick: usize,
+    /// The choice moved with the keys: show it
+    pub follow: bool,
+    /// How high the list was before the search
+    pub seen: f32,
+    /// Files and folders of the user, and the walk that looks for them
+    pub things: Vec<Thing>,
+    pub finder: Option<Receiver<Vec<Thing>>>,
+    pub looked: bool,
+    pub browser: bool,
+    /// The language with all texts, only while a panel is open
+    pub words: Lang,
+    pub user: String,
+    blue: Option<bool>,
+    shots: bool,
+    todo: bool,
+    pub scroll: Spring,
+    pub power: bool,
     pub confirm: Option<(Act, Instant)>,
     pub wifi: Option<Wifi>,
     wifi_page: bool,
@@ -76,13 +106,10 @@ pub struct Panel {
     month: bool,
 }
 
-const MENU_W: f32 = 640.0;
 pub const CONTROL_W: f32 = 400.0;
 const DAY_W: f32 = 560.0;
 /// How high the song is between the date and the notifications
 const PLAYER: f32 = 208.0;
-const CELL_H: f32 = 125.0;
-const ROW: f32 = CELL_H + 12.0;
 
 impl Shell {
     pub(super) fn is_open(&self, k: Kind) -> bool {
@@ -105,22 +132,25 @@ impl Shell {
         let Ok(pool) = SlotPool::new(4096, &self.shm) else { return };
         let mut p = Panel {
             kind, layer, pool, ready: false, size: (0, 0), show: Spring::at(0.0), closing: false, height: Spring::at(0.0), fresh: true,
-            hits: vec![], cards: vec![], drawn: Rect::default(), hover: None, drag: None, apps: vec![], found: vec![], input: String::new(), pick: 0,
+            hits: vec![], cards: vec![], drawn: Rect::default(), hover: None, drag: None, apps: vec![], list: List::default(), input: String::new(), pick: 0, follow: false, seen: 0.0,
+            things: vec![], finder: None, looked: false, browser: false, words: Lang::load_apps(&self.config.language), user: super::menu::user(), blue: None, shots: false, todo: false,
             scroll: Spring::at(0.0), power: false, confirm: None, wifi: None, wifi_page: false, ask: None, month: false,
         };
         p.show.to(1.0);
         match kind {
             Kind::Menu => {
-                p.apps = apps::all(&self.config.language).into_iter().map(|a| (a, None)).collect();
-                p.found = (0..p.apps.len()).collect();
+                p.apps = apps::all(&self.config.language).into_iter().map(|a| (a, [None, None])).collect();
             }
             Kind::Control => {
+                p.blue = system::bluetooth("/sys");
+                p.shots = crate::modules::here("screenshots");
                 p.wifi = matches!(self.net, Net::Wifi(_) | Net::WifiOff | Net::Cable).then(Wifi::connect).flatten();
                 if let Some((_, now, max)) = system::light("/sys") {
                     self.light_x.jump(now as f32 / max as f32);
                 }
             }
             Kind::Day => {
+                p.todo = self.past.is_empty() && !self.todo.is_empty();
                 self.bus.iter_mut().for_each(|b| b.refresh());
                 self.loved = self.track.as_ref().and_then(|t| loved(&t.url));
                 // everything is in the list now
@@ -134,6 +164,9 @@ impl Shell {
             }
         }
         self.panel = Some(p);
+        if kind == Kind::Menu {
+            self.arrange();
+        }
         if let Some(s) = &self.seat {
             self.keyboard = self.seats.get_keyboard(&qh, s, None).ok();
         }
@@ -258,7 +291,7 @@ impl Shell {
         }
     }
 
-    fn hit(&mut self, r: Rect, clip: Rect, a: Act) -> bool {
+    pub(super) fn hit(&mut self, r: Rect, clip: Rect, a: Act) -> bool {
         let r = r.cut(clip);
         let Some(p) = &mut self.panel else { return false };
         if r.w > 0.0 && r.h > 0.0 {
@@ -267,109 +300,7 @@ impl Shell {
         p.hover == Some(a)
     }
 
-    // ---- menu ----
-
-    fn menu(&mut self, cv: &mut Canvas, s: f32, from: Rect, bottom: f32, show: f32) {
-        let Some(p) = &mut self.panel else { return };
-        let rows = p.found.len().div_ceil(4);
-        let room = ((bottom / s - 24.0 - 24.0 - 56.0 - 24.0 - 24.0 - 40.0 - 24.0 + 12.0) / ROW).floor().clamp(1.0, 4.0);
-        let grid = (rows as f32).clamp(1.0, room) * ROW - 12.0;
-        let full = (24.0 + 56.0 + 24.0 + grid + 24.0 + 40.0 + 24.0) * s;
-        if p.height.x == 0.0 {
-            p.height.jump(full);
-        }
-        p.height.to(full);
-        // keep the chosen app in sight
-        let most = ((rows as f32 * ROW - 12.0 - grid) * s).max(0.0);
-        p.scroll.target = p.scroll.target.clamp(0.0, most);
-        let (scroll, tall, pick) = (p.scroll.x, p.height.x, p.pick);
-        let grow = |a: f32, b: f32| a + (b - a) * show;
-        let card = Rect::new(from.x, bottom - grow(BAR * s, tall), grow(from.w, MENU_W * s), grow(BAR * s, tall));
-        p.cards.push(card);
-        cv.alpha = (show * 2.0).min(1.0);
-        cv.glass(card, 32.0 * s, s);
-        cv.alpha = (show * 1.6 - 0.6).max(0.0);
-        let whole = cv.clip;
-        cv.clip = card.cut(whole);
-        let (x, y, w) = (card.x + 24.0 * s, bottom - tall + 24.0 * s, (MENU_W - 48.0) * s);
-        // search
-        cv.round(Rect::new(x, y, w, 56.0 * s), 28.0 * s, Color::PALE.alpha(0.6));
-        self.ink.icon(cv, icons::SEARCH, 22.0 * s, x + 20.0 * s, y + 17.0 * s, Color::SOFT);
-        let text = self.panel.as_ref().map(|p| p.input.clone()).unwrap_or_default();
-        let (tx, mid) = (x + 56.0 * s, y + 28.0 * s);
-        if text.is_empty() {
-            let t = self.lang.search.clone();
-            self.ink.text(cv, &t, Weight::Regular, 18.0 * s, tx, mid, Color::SOFT);
-        } else {
-            let end = self.ink.text(cv, &text, Weight::Medium, 18.0 * s, tx, mid, Color::TEXT);
-            cv.round(Rect::new(tx + end + 2.0 * s, mid - 11.0 * s, 2.0 * s, 22.0 * s), s, Color::ACCENT);
-        }
-        // apps
-        let area = Rect::new(x, y + 80.0 * s, w, grid * s);
-        let inner = cv.clip;
-        cv.clip = area.cut(inner);
-        let found = self.panel.as_ref().map(|p| p.found.clone()).unwrap_or_default();
-        if found.is_empty() {
-            let t = self.lang.nothing.clone();
-            self.ink.text(cv, &t, Weight::Regular, 17.0 * s, x + 8.0 * s, area.y + 40.0 * s, Color::SOFT);
-        }
-        for (n, &i) in found.iter().enumerate() {
-            let cell = Rect::new(x + (n % 4) as f32 * w / 4.0, area.y + (n / 4) as f32 * ROW * s - scroll, w / 4.0, CELL_H * s);
-            if cell.y + cell.h < area.y || cell.y > area.y + area.h {
-                continue;
-            }
-            let over = self.hit(cell, cv.clip, Act::Start(i));
-            if over || n == pick {
-                cv.round(cell, 20.0 * s, Color::PALE.alpha(if over { 0.8 } else { 0.55 }));
-            }
-            let side = (64.0 * s).round();
-            let (ix, iy) = (cell.x + (cell.w - side) / 2.0, cell.y + 16.0 * s);
-            self.app_tile(cv, s, i, Rect::new(ix, iy, side, side));
-            let Some(name) = self.panel.as_ref().map(|p| p.apps[i].0.name.clone()) else { return };
-            let name = self.ink.fit(&name, Weight::Medium, 16.0 * s, cell.w - 12.0 * s);
-            let tw = self.ink.width(&name, Weight::Medium, 16.0 * s);
-            self.ink.text(cv, &name, Weight::Medium, 16.0 * s, cell.x + (cell.w - tw) / 2.0, cell.y + 100.0 * s, Color::TEXT);
-        }
-        cv.clip = inner;
-        // power
-        let fy = bottom - 64.0 * s;
-        let (r, open) = (Rect::new(x + w - 40.0 * s, fy, 40.0 * s, 40.0 * s), self.panel.as_ref().is_some_and(|p| p.power));
-        let over = self.hit(r, cv.clip, Act::PowerMenu);
-        cv.round(r, 20.0 * s, Color::PALE.alpha(if over || open { 1.1 } else { 0.66 }));
-        self.ink.icon(cv, icons::POWER, 20.0 * s, r.x + 10.0 * s, r.y + 10.0 * s, if open { Color::ACCENT } else { Color::TEXT });
-        if open {
-            let mut pen = r.x - 10.0 * s;
-            for (i, a) in [(icons::RESTART, Act::Restart), (icons::MOON, Act::Sleep), (icons::LOCK, Act::Lock)] {
-                let r = Rect::new(pen - 40.0 * s, fy, 40.0 * s, 40.0 * s);
-                let over = self.hit(r, cv.clip, a);
-                cv.round(r, 20.0 * s, Color::PALE.alpha(if over { 1.1 } else { 0.66 }));
-                self.ink.icon(cv, i, 20.0 * s, r.x + 10.0 * s, r.y + 10.0 * s, Color::TEXT);
-                pen -= 50.0 * s;
-            }
-            let t = self.confirm_text().unwrap_or_default();
-            self.ink.text(cv, &t, Weight::Medium, 16.0 * s, x + 4.0 * s, fy + 20.0 * s, Color::ACCENT);
-        }
-        cv.clip = whole;
-    }
-
-    fn app_tile(&mut self, cv: &mut Canvas, s: f32, i: usize, r: Rect) {
-        let Some(p) = &mut self.panel else { return };
-        let (app, icon) = &mut p.apps[i];
-        let own = icons::own(&app.id);
-        let icon = icon.get_or_insert_with(|| if own.is_some() { None } else { apps::icon_png(&app.icon).and_then(|b| Image::from_png(&b, r.w as i32, false)) });
-        if let Some(i) = icon {
-            return cv.image(i, r.x, r.y, 1.0);
-        }
-        cv.round(r, 18.0 * s, own.map_or(Color(52, 73, 79, 1.0), |o| o.1));
-        if let Some((path, _)) = own {
-            return self.ink.icon(cv, path, 34.0 * s, r.x + 15.0 * s, r.y + 15.0 * s, Color::TEXT);
-        }
-        let letter: String = app.name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
-        let w = self.ink.width(&letter, Weight::Semi, 30.0 * s);
-        self.ink.text(cv, &letter, Weight::Semi, 30.0 * s, r.x + (r.w - w) / 2.0, r.y + r.h / 2.0, Color::TEXT);
-    }
-
-    fn confirm_text(&self) -> Option<String> {
+    pub(super) fn confirm_text(&self) -> Option<String> {
         match self.panel.as_ref()?.confirm.as_ref()?.0 {
             Act::Off => Some(self.lang.again_off.clone()),
             Act::Restart => Some(self.lang.again_restart.clone()),
@@ -431,65 +362,94 @@ impl Shell {
             r
         };
         let light = system::light("/sys").is_some();
-        let r = card(self, cv, if light { 104.0 } else { 64.0 });
-        self.slider(cv, s, r, 32.0, false);
-        if light {
-            self.slider(cv, s, r, 72.0, true);
-        }
-        cv.clip = whole;
+        let bars = if light { 44.0 + 8.0 } else { 0.0 } + 44.0;
         if wifi_page {
+            let r = card(self, cv, bars + 28.0);
+            self.sliders(cv, s, r, r.y + 14.0 * s, light);
+            cv.clip = whole;
             let list = self.panel.as_ref().and_then(|p| p.wifi.as_ref()).map(|w| w.list.clone()).unwrap_or_default();
             let asking = self.panel.as_ref().is_some_and(|p| p.ask.is_some());
             let rows = if asking { 2 } else { list.len().clamp(1, 7) };
             let r = card(self, cv, 72.0 + rows as f32 * 50.0);
             self.networks(cv, s, r, &list[..list.len().min(7)]);
         } else {
-            let wifi = self.panel.as_ref().is_some_and(|p| p.wifi.is_some());
-            let night = self.gamma.is_some();
-            let rows = wifi as u32 + night as u32;
-            if rows > 0 {
-                let r = card(self, cv, 20.0 + 44.0 * rows as f32);
-                let mut mid = r.y + 32.0 * s;
-                if wifi {
-                    let (on, name) = self.panel.as_ref().and_then(|p| p.wifi.as_ref()).map(|w| (w.on, w.list.iter().find(|n| n.connected).map(|n| n.name.clone()))).unwrap_or_default();
-                    let t = name.clone().unwrap_or(if on { self.lang.not_connected.clone() } else { self.lang.off.clone() });
-                    let title = self.lang.wifi.clone();
-                    self.line(cv, s, r, mid, icons::WIFI[3], &title, &t, name.is_some(), Some(icons::FORWARD), Act::WifiPage);
-                    mid += 44.0 * s;
-                }
-                if night {
-                    let on = !self.nights.is_empty();
-                    let (title, t) = (self.lang.night.clone(), if on { self.lang.on.clone() } else { self.lang.off.clone() });
-                    self.line(cv, s, r, mid, icons::MOON, &title, &t, on, None, Act::Night);
-                }
-                cv.clip = whole;
+            let tiles = self.tiles();
+            let small = self.toggles();
+            let rows = tiles.len().div_ceil(2) as f32;
+            let r = card(self, cv, 16.0 + rows * 72.0 + bars + 8.0 + 72.0 + 16.0);
+            let (x, w) = (r.x + 16.0 * s, r.w - 32.0 * s);
+            let half = (w - 8.0 * s) / 2.0;
+            for (i, t) in tiles.iter().enumerate() {
+                // the last one of an odd number is as wide as two
+                let wide = i + 1 == tiles.len() && i % 2 == 0;
+                self.tile(cv, s, Rect::new(x + (i % 2) as f32 * (half + 8.0 * s), r.y + (16.0 + (i / 2) as f32 * 72.0) * s, if wide { w } else { half }, 64.0 * s), t);
             }
-            let r = card(self, cv, 64.0);
-            // two halves on one line: notifications, and the battery when there is one
-            let (title, t) = (self.lang.notifications.clone(), if self.quiet { self.lang.silent.clone() } else { self.lang.on.clone() });
-            let half = Rect { w: r.w / 2.0, ..r };
-            let over = self.hit(half, cv.clip, Act::Quiet);
-            if over {
-                cv.round(half, 32.0 * s, Color::PALE.alpha(0.4));
-            }
-            self.half(cv, s, half, icons::BELL, &title, &t, !self.quiet);
-            if let Some(b) = self.battery {
-                let left = if b.full { Some(self.lang.plugged.clone()) } else if b.charging { Some(self.lang.charging.clone()) } else { system::battery_minutes("/sys").map(|m| self.lang.time_left(m)) };
-                let (t, big) = (left.unwrap_or(self.lang.battery.clone()), self.lang.percent(b.percent));
-                self.half(cv, s, Rect { x: r.x + r.w / 2.0, ..half }, icons::BOLT, &t, &big, b.charging);
+            let y = r.y + (16.0 + rows * 72.0) * s;
+            self.sliders(cv, s, r, y, light);
+            let each = (w - 8.0 * s * (small.len() - 1) as f32) / small.len() as f32;
+            for (i, (icon, name, on, act)) in small.into_iter().enumerate() {
+                let b = Rect::new(x + i as f32 * (each + 8.0 * s), y + (bars + 8.0) * s, each, 72.0 * s);
+                let over = self.hit(b, cv.clip, act);
+                cv.round(b, 20.0 * s, if on { Color::ACCENT.alpha(if over { 0.9 } else { 1.0 }) } else { Color::PALE.alpha(if over { 0.8 } else { 0.4 }) });
+                let c = if on { Color::DARK } else { Color::TEXT };
+                self.ink.icon(cv, icon, 22.0 * s, b.x + (each - 22.0 * s) / 2.0, b.y + 13.0 * s, c);
+                let t = self.ink.fit(&name, Weight::Medium, 13.0 * s, each - 8.0 * s);
+                let tw = self.ink.width(&t, Weight::Medium, 13.0 * s);
+                self.ink.text(cv, &t, Weight::Medium, 13.0 * s, b.x + (each - tw) / 2.0, b.y + 53.0 * s, c);
             }
         }
         cv.clip = whole;
         cv.alpha = 1.0;
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn half(&mut self, cv: &mut Canvas, s: f32, r: Rect, icon: &'static str, small: &str, big: &str, on: bool) {
+    /// Connections and the battery, as far as this computer has them.
+    fn tiles(&self) -> Vec<Tile> {
+        let Some(p) = &self.panel else { return vec![] };
+        let mut v = vec![];
+        if let Some(w) = &p.wifi {
+            let name = w.list.iter().find(|n| n.connected).map(|n| n.name.clone());
+            let state = name.unwrap_or(if w.on { self.lang.not_connected.clone() } else { self.lang.off.clone() });
+            v.push(Tile { icon: icons::WIFI[3], title: self.lang.wifi.clone(), state, on: w.on, act: Some(Act::WifiPage) });
+        } else if self.net == Net::Cable {
+            v.push(Tile { icon: icons::CABLE, title: p.words.t("Internet").into(), state: p.words.t("Cable").into(), on: true, act: None });
+        }
+        if let Some(on) = p.blue {
+            v.push(Tile { icon: icons::BLUETOOTH, title: "Bluetooth".into(), state: if on { self.lang.on.clone() } else { self.lang.off.clone() }, on, act: Some(Act::Blue) });
+        }
+        if let Some(b) = self.battery {
+            let left = if b.full { Some(self.lang.plugged.clone()) } else if b.charging { Some(self.lang.charging.clone()) } else { system::battery_minutes("/sys").map(|m| self.lang.time_left(m)) };
+            v.push(Tile { icon: icons::BOLT, title: self.lang.percent(b.percent), state: left.unwrap_or(self.lang.battery.clone()), on: b.charging, act: None });
+        }
+        v
+    }
+
+    fn toggles(&self) -> Vec<(&'static str, String, bool, Act)> {
+        let Some(p) = &self.panel else { return vec![] };
+        let mut v = vec![(icons::BELL, self.lang.silent.clone(), self.quiet, Act::Quiet), (icons::TARGET, p.words.t("Focus").to_string(), self.timer.as_ref().is_some_and(|t| t.focus), Act::Focus)];
+        if self.gamma.is_some() {
+            v.push((icons::MOON, self.lang.night.clone(), !self.nights.is_empty(), Act::Night));
+        }
+        if p.shots {
+            v.push((icons::PICTURE, p.words.t("Screenshot").to_string(), false, Act::Shot));
+        }
+        v
+    }
+
+    fn tile(&mut self, cv: &mut Canvas, s: f32, r: Rect, t: &Tile) {
+        let over = t.act.clone().is_some_and(|a| self.hit(r, cv.clip, a));
+        cv.round(r, 22.0 * s, Color::PALE.alpha(if over { 0.85 } else if t.on { 0.6 } else { 0.4 }));
         let mid = r.y + r.h / 2.0;
-        self.ink.icon(cv, icon, 20.0 * s, r.x + 20.0 * s, mid - 10.0 * s, if on { Color::ACCENT } else { Color::SOFT });
-        let small = self.ink.fit(small, Weight::Regular, 13.0 * s, r.w - 64.0 * s);
-        self.ink.text(cv, &small, Weight::Regular, 13.0 * s, r.x + 52.0 * s, mid - 10.0 * s, Color::SOFT);
-        self.ink.text(cv, big, Weight::Semi, 16.0 * s, r.x + 52.0 * s, mid + 9.0 * s, Color::TEXT);
+        cv.round(Rect::new(r.x + 12.0 * s, mid - 20.0 * s, 40.0 * s, 40.0 * s), 20.0 * s, if t.on { Color::ACCENT } else { Color::PALE });
+        self.ink.icon(cv, t.icon, 21.0 * s, r.x + 21.5 * s, mid - 10.5 * s, if t.on { Color::DARK } else { Color::TEXT });
+        let mut w = r.w - 74.0 * s;
+        if t.act.is_some() {
+            self.ink.icon(cv, icons::FORWARD, 15.0 * s, r.x + r.w - 25.0 * s, mid - 7.5 * s, Color::SOFT);
+            w -= 20.0 * s;
+        }
+        let title = self.ink.fit(&t.title, Weight::Semi, 16.0 * s, w);
+        self.ink.text(cv, &title, Weight::Semi, 16.0 * s, r.x + 62.0 * s, mid - 10.0 * s, Color::TEXT);
+        let state = self.ink.fit(&t.state, Weight::Regular, 13.0 * s, w);
+        self.ink.text(cv, &state, Weight::Regular, 13.0 * s, r.x + 62.0 * s, mid + 10.0 * s, Color::SOFT);
     }
 
     /// One row of a card: icon, name, state, and an arrow or mark at the end.
@@ -574,8 +534,17 @@ impl Shell {
         }
     }
 
-    fn slider(&mut self, cv: &mut Canvas, s: f32, card: Rect, at: f32, light: bool) {
-        let mid = card.y + at * s;
+    fn sliders(&mut self, cv: &mut Canvas, s: f32, card: Rect, mut y: f32, light: bool) {
+        let row = |y| Rect::new(card.x + 16.0 * s, y, card.w - 32.0 * s, 44.0 * s);
+        if light {
+            self.slider(cv, s, row(y), true);
+            y += 52.0 * s;
+        }
+        self.slider(cv, s, row(y), false);
+    }
+
+    /// A thick line that is filled from the left: white up to 80%, orange above.
+    fn slider(&mut self, cv: &mut Canvas, s: f32, r: Rect, light: bool) {
         // muted sound keeps showing how loud it will be again
         let muted = !light && self.muted;
         let v = if light { self.light_x.x } else if muted { self.volume as f32 / 100.0 } else { self.volume_x.x }.clamp(0.0, 1.0);
@@ -586,23 +555,26 @@ impl Shell {
         } else {
             icons::VOLUME
         };
-        self.ink.icon(cv, icon, 22.0 * s, card.x + 22.0 * s, mid - 11.0 * s, Color::TEXT);
-        let (x, w) = (card.x + 58.0 * s, 264.0 * s);
-        self.hit(Rect::new(x - 10.0 * s, mid - 20.0 * s, w + 20.0 * s, 40.0 * s), cv.clip, if light { Act::Light } else { Act::Volume });
+        self.hit(r, cv.clip, if light { Act::Light } else { Act::Volume });
         if !light {
-            self.hit(Rect::new(card.x + 8.0 * s, mid - 20.0 * s, 40.0 * s, 40.0 * s), cv.clip, Act::Mute);
+            self.hit(Rect { w: 46.0 * s, ..r }, cv.clip, Act::Mute);
         }
-        let bar = |from: f32, to: f32| Rect::new(x + w * from, mid - 2.0 * s, (w * (to - from)).max(0.0), 4.0 * s);
-        cv.round(bar(0.0, 1.0), 2.0 * s, Color::PALE);
-        // white up to 80%, orange above
-        cv.round(bar(0.0, v.min(0.8)), 2.0 * s, if muted { Color::SOFT } else { Color::TEXT });
-        if v > 0.8 && !muted {
-            cv.round(bar(0.8, v), 2.0 * s, Color::ACCENT);
-        }
-        cv.round(Rect::new(x + w * v - 8.0 * s, mid - 8.0 * s, 16.0 * s, 16.0 * s), 8.0 * s, if muted { Color::SOFT } else { Color::TEXT });
+        cv.round(r, 22.0 * s, Color::PALE.alpha(0.5));
+        // the round end needs its room, so the first steps only move under the icon
+        let end = r.w.min(44.0 * s + (r.w - 44.0 * s) * v);
+        let full = Rect { w: end, ..r };
+        let clip = cv.clip;
+        let white = 44.0 * s + (r.w - 44.0 * s) * 0.8;
+        cv.clip = Rect { w: white, ..r }.cut(clip);
+        cv.round(full, 22.0 * s, if muted { Color::PALE } else { Color::TEXT });
+        cv.clip = Rect::new(r.x + white, r.y, r.w - white, r.h).cut(clip);
+        cv.round(full, 22.0 * s, if muted { Color::PALE } else { Color::ACCENT });
+        cv.clip = clip;
+        self.ink.icon(cv, icon, 21.0 * s, r.x + 12.0 * s, r.y + 11.5 * s, if muted { Color::TEXT } else { Color::DARK });
         let t = self.lang.percent((v * 100.0).round() as u32);
-        let tw = self.ink.width(&t, Weight::Medium, 15.0 * s);
-        self.ink.text(cv, &t, Weight::Medium, 15.0 * s, card.x + card.w - 18.0 * s - tw, mid, Color::SOFT);
+        let tw = self.ink.width(&t, Weight::Semi, 14.0 * s);
+        let tx = r.x + r.w - 16.0 * s - tw;
+        self.ink.text(cv, &t, Weight::Semi, 14.0 * s, tx, r.y + r.h / 2.0, if muted || r.x + end < tx + tw / 2.0 { Color::SOFT } else { Color::DARK });
     }
 
     // ---- day panel ----
@@ -616,22 +588,36 @@ impl Shell {
         let weeks = if month { (lead + days as usize).div_ceil(7) } else { 1 };
         let top = 26.0 + 21.0 + weeks as f32 * 38.0;
         let music = self.track.clone();
-        let notes: Vec<(String, Note)> = self.past.iter().rev().take(4).cloned().collect();
-        let mut h = top.max(26.0 + 72.0) + 20.0;
+        let todo = self.panel.as_ref().is_some_and(|p| p.todo);
+        // a small screen has no room for everything at once
+        let few = if month && music.is_some() { 2 } else { 4 };
+        let notes: Vec<(String, Note)> = if todo { vec![] } else { self.past.iter().rev().take(few).cloned().collect() };
+        let things = self.todo.len().min(few + 1);
+        let mut h = top.max(120.0) + 16.0;
         let music_y = h;
         if music.is_some() {
-            h += PLAYER + 18.0;
+            h += PLAYER + 14.0;
         }
+        let timer_y = h;
+        h += 48.0 + 14.0;
+        let tabs_y = h;
+        h += 38.0 + 14.0;
         let list_y = h;
-        h += if notes.is_empty() { 34.0 } else { notes.len() as f32 * 58.0 };
+        h += if todo { things as f32 * 44.0 + 48.0 } else if notes.is_empty() { 34.0 } else { notes.len() as f32 * 58.0 };
         let total = (h + 20.0) * s;
         let Some(cv) = cv else { return total };
         let (x, y) = (r.x + 30.0 * s, r.y);
+        let hello = self.panel.as_ref().map(|p| {
+            let t = p.words.t(match n.hour { 5..=11 => "Good morning", 12..=17 => "Good afternoon", 18..=22 => "Good evening", _ => "Good night" });
+            if p.user.is_empty() || p.user == "yurt" { t.to_string() } else { format!("{t}, {}", p.user) }
+        }).unwrap_or_default();
+        let hello = self.ink.fit(&hello, Weight::Medium, 16.0 * s, 215.0 * s);
+        self.ink.text(cv, &hello, Weight::Medium, 16.0 * s, x, y + 34.0 * s, Color::ACCENT);
         let day = self.lang.days[n.weekday].clone();
         let day = self.ink.fit(&day, Weight::Semi, 40.0 * s, 215.0 * s);
-        self.ink.text(cv, &day, Weight::Semi, 40.0 * s, x, y + 50.0 * s, Color::TEXT);
+        self.ink.text(cv, &day, Weight::Semi, 40.0 * s, x, y + 70.0 * s, Color::TEXT);
         let date = self.lang.long_date(n.day, n.month, n.year);
-        self.ink.text(cv, &date, Weight::Regular, 17.0 * s, x, y + 84.0 * s, Color::SOFT);
+        self.ink.text(cv, &date, Weight::Regular, 17.0 * s, x, y + 104.0 * s, Color::SOFT);
         let cal = Rect::new(r.x + r.w - (30.0 + 7.0 * 40.0 - 4.0) * s, y + 24.0 * s, 276.0 * s, (21.0 + weeks as f32 * 38.0) * s);
         if self.hit(cal, cv.clip, Act::Month) {
             cv.round(Rect::new(cal.x - 8.0 * s, cal.y - 8.0 * s, cal.w + 16.0 * s, cal.h + 12.0 * s), 24.0 * s, Color::PALE.alpha(0.3));
@@ -655,7 +641,7 @@ impl Shell {
             if sel {
                 cv.round(Rect::new(cx - 17.0 * s, cy - 17.0 * s, 34.0 * s, 34.0 * s), 17.0 * s, Color::ACCENT);
             }
-            let (weight, c) = if sel { (Weight::Semi, Color(30, 19, 11, 1.0)) } else { (Weight::Medium, if out { Color::SOFT.alpha(0.5) } else { Color::TEXT }) };
+            let (weight, c) = if sel { (Weight::Semi, Color::DARK) } else { (Weight::Medium, if out { Color::SOFT.alpha(0.5) } else { Color::TEXT }) };
             let w = self.ink.width(&t, weight, 16.0 * s);
             self.ink.text(cv, &t, weight, 16.0 * s, cx - w / 2.0, cy, c);
         }
@@ -665,7 +651,25 @@ impl Shell {
             cv.round(card, 26.0 * s, Color::PALE.alpha(0.22));
             self.player(cv, s, card, &t);
         }
+        self.timer_row(cv, s, Rect::new(r.x + 18.0 * s, y + timer_y * s, r.w - 36.0 * s, 48.0 * s));
+        let bar = Rect::new(r.x + 18.0 * s, y + tabs_y * s, r.w - 36.0 * s, 38.0 * s);
+        cv.round(bar, 19.0 * s, Color::PALE.alpha(0.22));
+        let names = self.panel.as_ref().map(|p| [(self.lang.notifications.clone(), self.past.len(), false), (p.words.t("To do").to_string(), self.todo.len(), true)]);
+        for (i, (name, many, which)) in names.into_iter().flatten().enumerate() {
+            let b = Rect::new(bar.x + (3.0 * s) + i as f32 * bar.w / 2.0, bar.y + 3.0 * s, bar.w / 2.0 - 6.0 * s, 32.0 * s);
+            let over = self.hit(b, cv.clip, Act::Tab(which));
+            if todo == which || over {
+                cv.round(b, 16.0 * s, Color::PALE.alpha(if todo == which { 0.9 } else { 0.35 }));
+            }
+            let t = if many > 0 { format!("{name}  {many}") } else { name };
+            let tw = self.ink.width(&t, Weight::Medium, 15.0 * s);
+            self.ink.text(cv, &t, Weight::Medium, 15.0 * s, b.x + (b.w - tw) / 2.0, b.y + 16.0 * s, if todo == which { Color::TEXT } else { Color::SOFT });
+        }
         let mut ny = y + list_y * s;
+        if todo {
+            self.things(cv, s, Rect::new(r.x + 18.0 * s, ny, r.w - 36.0 * s, 0.0), things);
+            return total;
+        }
         if notes.is_empty() {
             let t = self.lang.no_notes.clone();
             self.ink.text(cv, &t, Weight::Regular, 16.0 * s, x, ny + 14.0 * s, Color::SOFT);
@@ -695,6 +699,108 @@ impl Shell {
             ny += 58.0 * s;
         }
         total
+    }
+
+    /// Minutes for a timer, or the one that runs.
+    fn timer_row(&mut self, cv: &mut Canvas, s: f32, r: Rect) {
+        let Some(p) = &self.panel else { return };
+        let t = |t: &str| p.words.t(t).to_string();
+        let mid = r.y + r.h / 2.0;
+        let part = |a: f32, b: f32| Rect::new(r.x + r.w * a, r.y, r.w * (b - a) - 8.0 * s, r.h);
+        if let Some(run) = &self.timer {
+            let (left, focus, waits) = (run.left(), run.focus, run.waits.is_some());
+            let (name, go, end) = (t(if focus { "Focus" } else { "Timer" }), t(if waits { "Go on" } else { "Pause" }), t("Stop"));
+            let gone = 1.0 - left as f32 / run.total.max(1) as f32;
+            let b = part(0.0, 0.46);
+            cv.round(b, 24.0 * s, Color::PALE.alpha(0.3));
+            let clip = cv.clip;
+            cv.clip = Rect { w: b.w * gone, ..b }.cut(clip);
+            cv.round(b, 24.0 * s, Color::ACCENT.alpha(0.3));
+            cv.clip = clip;
+            self.ink.icon(cv, if focus { icons::TARGET } else { icons::CLOCK }, 20.0 * s, b.x + 16.0 * s, mid - 10.0 * s, Color::ACCENT);
+            let nw = self.ink.text(cv, &clock(left), Weight::Semi, 20.0 * s, b.x + 46.0 * s, mid, Color::TEXT);
+            let name = self.ink.fit(&name, Weight::Regular, 14.0 * s, b.w - nw - 70.0 * s);
+            self.ink.text(cv, &name, Weight::Regular, 14.0 * s, b.x + 56.0 * s + nw, mid, Color::SOFT);
+            self.button(cv, s, part(0.46, 0.75), if waits { icons::PLAY } else { icons::PAUSE }, &go, false, Act::Wait);
+            self.button(cv, s, Rect { w: r.w * 0.25, ..part(0.75, 1.0) }, icons::CROSS, &end, false, Act::End);
+            return;
+        }
+        let (go, focus, many) = (t("Start"), format!("{} 25", t("Focus")), p.words.tn("{n} min", self.minutes));
+        let b = part(0.0, 0.40);
+        cv.round(b, 24.0 * s, Color::PALE.alpha(0.3));
+        for (icon, at, by) in [(icons::MINUS, b.x + 4.0 * s, -1), (icons::PLUS, b.x + b.w - 44.0 * s, 1)] {
+            let k = Rect::new(at, mid - 20.0 * s, 40.0 * s, 40.0 * s);
+            if self.hit(k, cv.clip, Act::Minutes(by)) {
+                cv.round(k, 20.0 * s, Color::PALE.alpha(0.7));
+            }
+            self.ink.icon(cv, icon, 16.0 * s, k.x + 12.0 * s, k.y + 12.0 * s, Color::TEXT);
+        }
+        let mw = self.ink.width(&many, Weight::Semi, 17.0 * s);
+        self.ink.text(cv, &many, Weight::Semi, 17.0 * s, b.x + (b.w - mw) / 2.0, mid, Color::TEXT);
+        self.button(cv, s, part(0.40, 0.70), icons::PLAY, &go, false, Act::Begin);
+        self.button(cv, s, Rect { w: r.w * 0.30, ..part(0.70, 1.0) }, icons::TARGET, &focus, true, Act::Focus);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn button(&mut self, cv: &mut Canvas, s: f32, r: Rect, icon: &'static str, text: &str, strong: bool, act: Act) {
+        let over = self.hit(r, cv.clip, act);
+        cv.round(r, r.h / 2.0, if strong { Color::ACCENT.alpha(if over { 0.88 } else { 1.0 }) } else { Color::PALE.alpha(if over { 0.9 } else { 0.5 }) });
+        let c = if strong { Color::DARK } else { Color::TEXT };
+        let t = self.ink.fit(text, Weight::Semi, 15.0 * s, r.w - 50.0 * s);
+        let w = self.ink.width(&t, Weight::Semi, 15.0 * s) + 26.0 * s;
+        let (x, mid) = (r.x + (r.w - w) / 2.0, r.y + r.h / 2.0);
+        if icon == icons::PLAY || icon == icons::PAUSE { self.ink.solid(cv, icon, 18.0 * s, x, mid - 9.0 * s, c) } else { self.ink.icon(cv, icon, 18.0 * s, x, mid - 9.0 * s, c) }
+        self.ink.text(cv, &t, Weight::Semi, 15.0 * s, x + 26.0 * s, mid, c);
+    }
+
+    /// The to-do list and the field for something new.
+    fn things(&mut self, cv: &mut Canvas, s: f32, r: Rect, many: usize) {
+        let now = system::now();
+        let mut y = r.y;
+        for i in 0..many {
+            let Some(t) = self.todo.get(i).cloned() else { break };
+            let (mid, late) = (y + 20.0 * s, t.at.is_some_and(|a| a <= system::time()));
+            let row = Rect::new(r.x, y, r.w, 40.0 * s);
+            let over = self.hit(row, cv.clip, Act::Done(i));
+            if over {
+                cv.round(row, 20.0 * s, Color::PALE.alpha(0.4));
+            }
+            // an empty ring; the mouse shows what a click does
+            cv.round(Rect::new(r.x + 12.0 * s, mid - 9.0 * s, 18.0 * s, 18.0 * s), 9.0 * s, if over { Color::ACCENT } else { Color::PALE });
+            if over {
+                self.ink.icon(cv, icons::CHECK, 12.0 * s, r.x + 15.0 * s, mid - 6.0 * s, Color::DARK);
+            }
+            let mut w = r.w - 60.0 * s;
+            if let Some(at) = t.at {
+                let d = system::local(at);
+                let time = format!("{:02}:{:02}", d.hour, d.minute);
+                let time = if (d.day, d.month, d.year) == (now.day, now.month, now.year) { time } else { format!("{} {time}", self.lang.days[d.weekday]) };
+                let tw = self.ink.width(&time, Weight::Medium, 15.0 * s);
+                self.ink.text(cv, &time, Weight::Medium, 15.0 * s, r.x + r.w - 14.0 * s - tw, mid, if late { Color::ACCENT } else { Color::SOFT });
+                w -= tw + 14.0 * s;
+            }
+            let what = self.ink.fit(&t.what, Weight::Medium, 16.0 * s, w);
+            self.ink.text(cv, &what, Weight::Medium, 16.0 * s, r.x + 44.0 * s, mid, Color::TEXT);
+            y += 44.0 * s;
+        }
+        let field = Rect::new(r.x, y, r.w, 44.0 * s);
+        cv.round(field, 22.0 * s, Color::PALE.alpha(0.4));
+        self.ink.icon(cv, icons::PLUS, 18.0 * s, r.x + 14.0 * s, y + 13.0 * s, Color::SOFT);
+        let Some(p) = &self.panel else { return };
+        let (tx, mid) = (r.x + 44.0 * s, y + 22.0 * s);
+        if p.input.is_empty() {
+            let t = p.words.t("Add something: call the bank 17:30").to_string();
+            let t = self.ink.fit(&t, Weight::Regular, 15.0 * s, r.w - 60.0 * s);
+            self.ink.text(cv, &t, Weight::Regular, 15.0 * s, tx, mid, Color::SOFT);
+        } else {
+            // the end of a long text is what is being written
+            let mut t = p.input.clone();
+            while self.ink.width(&t, Weight::Medium, 16.0 * s) > r.w - 64.0 * s {
+                t.remove(0);
+            }
+            let end = self.ink.text(cv, &t, Weight::Medium, 16.0 * s, tx, mid, Color::TEXT);
+            cv.round(Rect::new(tx + end + 2.0 * s, mid - 10.0 * s, 2.0 * s, 20.0 * s), s, Color::ACCENT);
+        }
     }
 
     // ---- player ----
@@ -808,7 +914,8 @@ impl Shell {
                 return false;
             }
             PointerEventKind::Axis { vertical, .. } if inside && p.kind == Kind::Menu => {
-                p.scroll.target += (if vertical.absolute != 0.0 { vertical.absolute as f32 * 5.0 } else { vertical.discrete as f32 * 60.0 }) * self.factor as f32;
+                let to = p.scroll.target + (if vertical.absolute != 0.0 { vertical.absolute as f32 * 5.0 } else { vertical.discrete as f32 * 60.0 }) * self.factor as f32;
+                p.scroll.to(to);
                 self.dirty = true;
                 return false;
             }
@@ -818,8 +925,8 @@ impl Shell {
                     return false;
                 }
                 if p.hover != act {
-                    if let Some(Act::Start(i)) = &act {
-                        p.pick = p.found.iter().position(|f| f == i).unwrap_or(p.pick);
+                    if let Some(Act::Choose(i)) = &act {
+                        p.pick = *i;
                     }
                     p.hover = act;
                     self.dirty = true;
@@ -870,11 +977,42 @@ impl Shell {
     pub(super) fn act(&mut self, a: Act) {
         self.dirty = true;
         match a {
-            Act::Start(i) => {
-                if let Some((app, _)) = self.panel.as_ref().and_then(|p| p.apps.get(i)) {
-                    crate::sleep::start(app, None);
-                }
+            Act::Choose(i) => self.choose(i),
+            Act::Focus => {
+                if self.timer.as_ref().is_some_and(|t| t.focus) { self.end_timer() } else { self.begin(25, true) }
+            }
+            Act::Shot => {
+                // the panel has to be gone from the picture
+                self.drop_panel();
+                self.shoot = Some(Instant::now() + Duration::from_millis(250));
+            }
+            Act::Blue => {
+                self.own(&["settings", "bluetooth"]);
                 self.close_panel();
+            }
+            Act::Minutes(by) => {
+                // small steps for short times, large ones for long times
+                let step = match self.minutes as i32 + by.min(0) { 0..=9 => 1, 10..=59 => 5, _ => 15 };
+                self.minutes = (self.minutes as i32 + by * step).clamp(1, 600) as u32;
+            }
+            Act::Begin => self.begin(self.minutes, false),
+            Act::Wait => {
+                if let Some(t) = &mut self.timer {
+                    t.pause();
+                }
+            }
+            Act::End => self.end_timer(),
+            Act::Tab(todo) => {
+                if let Some(p) = &mut self.panel {
+                    p.todo = todo;
+                    p.input.clear();
+                }
+            }
+            Act::Done(i) => {
+                if i < self.todo.len() {
+                    self.todo.remove(i);
+                    self.keep_todo();
+                }
             }
             Act::PowerMenu => {
                 let open = self.panel.as_ref().is_some_and(|p| p.power);
@@ -1000,19 +1138,20 @@ impl Shell {
             self.held = Some((sym, text.clone(), now + Duration::from_millis(33)));
             self.key(sym, &text);
         }
+        let more = self.found_more().then(|| now + Duration::from_millis(120));
         let p = self.panel.as_mut()?;
         if p.confirm.as_ref().is_some_and(|c| now >= c.1) {
             p.confirm = None;
             self.dirty = true;
         }
-        [p.confirm.as_ref().map(|c| c.1), self.held.as_ref().map(|h| h.2)].into_iter().flatten().min()
+        [more, p.confirm.as_ref().map(|c| c.1), self.held.as_ref().map(|h| h.2)].into_iter().flatten().min()
     }
 
     fn key(&mut self, sym: Keysym, text: &str) {
         self.dirty = true;
-        let s = self.scale();
         let Some(p) = &mut self.panel else { return };
-        if p.kind == Kind::Day {
+        // an empty field leaves these keys to the player
+        if p.kind == Kind::Day && p.input.is_empty() {
             match sym {
                 Keysym::space => return self.act(Act::PlayPause),
                 Keysym::Left => return self.act(Act::Previous),
@@ -1021,14 +1160,14 @@ impl Shell {
             }
         }
         let Some(p) = &mut self.panel else { return };
-        let typing = p.kind == Kind::Menu || p.ask.is_some();
+        let typing = p.kind == Kind::Menu || p.ask.is_some() || p.kind == Kind::Day && p.todo;
         let before = p.input.clone();
         match sym {
             Keysym::Escape => {
                 if p.ask.is_some() || p.wifi_page {
                     return self.act(Act::Main);
                 }
-                if p.input.is_empty() || p.kind != Kind::Menu {
+                if p.input.is_empty() || p.kind == Kind::Control {
                     return self.close_panel();
                 }
                 p.input.clear();
@@ -1041,38 +1180,24 @@ impl Shell {
                     {
                         w.join(&n, &p.input);
                     }
-                } else if p.kind == Kind::Menu
-                    && let Some(&i) = p.found.get(p.pick)
+                } else if p.kind == Kind::Menu {
+                    let i = p.pick;
+                    self.choose(i);
+                } else if p.kind == Kind::Day && self.todo.len() < 200
+                    && let Some(t) = crate::todo::parse(&std::mem::take(&mut p.input), system::time(), &p.words)
                 {
-                    self.act(Act::Start(i));
+                    self.todo.push(t);
+                    self.keep_todo();
                 }
                 return;
             }
             Keysym::BackSpace => drop(p.input.pop()),
-            Keysym::Left | Keysym::Right | Keysym::Up | Keysym::Down if p.kind == Kind::Menu => {
-                let last = p.found.len().saturating_sub(1);
-                p.pick = match sym {
-                    Keysym::Left => p.pick.saturating_sub(1),
-                    Keysym::Right => p.pick + 1,
-                    Keysym::Up => p.pick.checked_sub(4).unwrap_or(p.pick),
-                    _ if p.pick + 4 <= last || p.pick / 4 == last / 4 => p.pick + if p.pick / 4 == last / 4 { 0 } else { 4 },
-                    _ => last,
-                }
-                .min(last);
-                p.hover = None;
-                let row = (p.pick / 4) as f32 * ROW * s;
-                let seen = p.height.target - (192.0 - 12.0) * s;
-                p.scroll.target = p.scroll.target.clamp((row + ROW * s - seen).max(0.0), row.max(0.0));
-                return;
-            }
-            _ if typing => p.input.extend(text.chars().filter(|c| !c.is_control()).take(63usize.saturating_sub(p.input.chars().count()))),
+            Keysym::Left | Keysym::Right | Keysym::Up | Keysym::Down if p.kind == Kind::Menu => return self.walk(sym),
+            _ if typing => p.input.extend(text.chars().filter(|c| !c.is_control()).take(120usize.saturating_sub(p.input.chars().count()))),
             _ => {}
         }
         if p.kind == Kind::Menu && p.input != before {
-            let list: Vec<apps::App> = p.apps.iter().map(|a| a.0.clone()).collect();
-            p.found = apps::search(&list, &p.input);
-            p.pick = 0;
-            p.scroll.target = 0.0;
+            self.typed();
         }
     }
 
@@ -1084,6 +1209,21 @@ impl Shell {
             self.dirty = true;
         }
     }
+}
+
+/// One of the large buttons of the control panel.
+struct Tile {
+    icon: &'static str,
+    title: String,
+    state: String,
+    on: bool,
+    /// Nothing for what only shows something
+    act: Option<Act>,
+}
+
+/// "9:41" or "1:05:00"
+pub fn clock(s: u32) -> String {
+    if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
 }
 
 fn join(a: Rect, b: Rect) -> Rect {
