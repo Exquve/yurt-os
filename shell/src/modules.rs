@@ -117,7 +117,19 @@ fn said(t: &str) -> Option<(String, State)> {
 
 /// Returns when it is finished.
 pub fn change(id: &str, add: bool) -> State {
-    let unit = format!("yurt-module@{}-{id}.service", if add { "add" } else { "remove" });
+    ask(id, if add { "add" } else { "remove" })
+}
+
+/// Removes a Debian package that is neither in our lists nor a part of the system.
+pub fn drop_package(name: &str) -> State {
+    if name.is_empty() || !name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"+-.".contains(&b)) {
+        return State::Failed(String::new());
+    }
+    ask(name, "drop")
+}
+
+fn ask(id: &str, what: &str) -> State {
+    let unit = format!("yurt-module@{what}-{}.service", id.replace('+', "\\x2b"));
     let ok = Command::new("systemctl").args(["start", "--no-ask-password", &unit]).stdin(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
     match state() {
         _ if ok => State::Done,

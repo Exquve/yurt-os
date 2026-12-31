@@ -1,6 +1,6 @@
 //! Settings. Every change is saved at once and the desktop follows.
 use crate::{
-    bluetooth::{Bluetooth, Code, Do}, config::{self, Config, Style, WALLPAPER}, control, controllers::{self, Controller, Test}, draw::{Color, Photo, Rect, Weight}, icons, lang::{LANG_DIR, Lang}, modules::{self, Module, State}, printers::{self, Printer},
+    bluetooth::{Bluetooth, Code, Do}, config::{self, Config, Style, WALLPAPER}, control, controllers::{self, Controller, Test}, draw::{Color, Photo, Rect, Weight}, icons, lang::{LANG_DIR, Lang}, modules::{self, Module, State}, printers::{self, Printer}, storage, storage_page::{self, Chosen, Storage},
     system, updates::{self, Updates}, window::{App, CARD, Cx, DARK, Keysym, Ui, Wake, reload},
 };
 use std::{fs, path::PathBuf, process::{Command, Stdio}, sync::mpsc::{Receiver, channel}, time::{Duration, Instant}};
@@ -16,6 +16,7 @@ pub enum Page {
     Printers,
     Notes,
     Apps,
+    Storage,
     Modules,
     Updates,
     Language,
@@ -46,6 +47,7 @@ pub enum Act {
     Printer(String),
     TestPage,
     StopPrinting,
+    Storage(storage_page::Act),
 }
 
 struct Output {
@@ -61,6 +63,8 @@ enum News {
     Zone(bool),
     Module(String, State),
     Printers(Vec<Printer>),
+    Disk(Box<storage::Disk>),
+    Removed(State),
 }
 
 pub struct Settings {
@@ -93,6 +97,7 @@ pub struct Settings {
     change: Option<(String, State)>,
     /// None on the USB drive
     updates: Option<Updates>,
+    storage: Storage,
     /// What we wait for
     asked_update: Option<&'static str>,
     news: (std::sync::mpsc::Sender<News>, Receiver<News>),
@@ -173,10 +178,13 @@ fn about() -> Vec<(&'static str, String)> {
 }
 
 impl Settings {
-    pub fn new(_: &Wake, _: &Lang, modules: bool) -> Self {
+    /// `page` is "modules", "storage" or empty; `app` is one to show on the storage page.
+    pub fn new(_: &Wake, _: &Lang, page: &str, app: Option<String>) -> Self {
+        let modules = page == "modules";
         Settings {
+            storage: Storage { want: app, ..Default::default() },
             blue: None, pads: vec![], printers: None, test: None, ticks: 0,
-            page: if modules { Page::Modules } else { Page::Look }, config: Config::load(), pictures: vec![], asked: false, volume: None, outputs: vec![], light: None, languages: languages(), keyboard: config::keyboard(),
+            page: if modules { Page::Modules } else if page == "storage" { Page::Storage } else { Page::Look }, config: Config::load(), pictures: vec![], asked: false, volume: None, outputs: vec![], light: None, languages: languages(), keyboard: config::keyboard(),
             zones: vec![], zone: String::new(), input: String::new(), failed: false, next_set: Instant::now(), pending: None, about: vec![], apps: vec![], modules: if modules { modules::all() } else { vec![] }, change: None, updates: updates::here().then(updates::read), asked_update: None, news: channel(),
         }
     }
@@ -188,6 +196,11 @@ impl Settings {
             let _ = tx.send(f());
             wake.now();
         });
+    }
+
+    fn add_up(&mut self, cx: &Cx) {
+        let l = self.config.language.clone();
+        self.beside(cx, move || News::Disk(Box::new(storage::scan(&l))));
     }
 
     fn sound(&self, cx: &Cx) {
@@ -224,6 +237,13 @@ impl Settings {
                 self.change = self.change.take().or(modules::state().filter(|s| matches!(s.1, State::Working(_))));
             }
             Page::About => self.about = about(),
+            Page::Storage => {
+                if !self.storage.working() {
+                    self.storage.chosen = None;
+                    self.storage.change = None;
+                }
+                self.add_up(cx);
+            }
             _ => {}
         }
     }
@@ -267,6 +287,52 @@ impl Settings {
         v
     }
 
+    fn storage_act(&mut self, a: storage_page::Act, cx: &mut Cx) {
+        use storage_page::Act as A;
+        let s = &mut self.storage;
+        let files = |p: PathBuf| {
+            if let Ok(me) = std::env::current_exe() {
+                crate::apps::start(&[me.to_string_lossy().into_owned(), "files".into(), p.to_string_lossy().into_owned()]);
+            }
+        };
+        match a {
+            A::Files(p) => return files(storage::home().join(p)),
+            A::Trash => return files("trash".into()),
+            _ if s.working() => return,
+            A::Open(left, i) => {
+                if let Some(e) = s.disk.as_ref().and_then(|d| if left { d.left.get(i) } else { d.apps.get(i) }) {
+                    s.chosen = Some(Chosen::new(e.clone(), std::mem::take(cx.scroll)));
+                }
+            }
+            A::Back => {
+                *cx.scroll = s.chosen.take().map_or(0.0, |c| c.from);
+            }
+            A::Remove => {
+                let Some(c) = &mut s.chosen else { return };
+                c.sure = false;
+                let (e, program, places) = (c.entry.clone(), c.program, c.places.iter().cloned().collect::<Vec<_>>());
+                // a window nobody knows could be one of its own
+                let shut = !cx.windows.iter().any(|w| crate::apps::find(&crate::apps::of_window(&w.app), "en").is_none_or(|a| a.id == e.id) || e.places.iter().any(|p| p.path.file_stem().is_some_and(|n| n == w.app.as_str())));
+                s.change = Some(State::Working(1));
+                return self.beside(cx, move || News::Removed(storage::remove(&e, program, &places, shut, |_| {})));
+            }
+            A::Program | A::Place(_) | A::Sure => {
+                let Some(c) = &mut s.chosen else { return };
+                c.sure = a == A::Sure;
+                match a {
+                    A::Program => c.program = !c.program,
+                    A::Place(p) => {
+                        if !c.places.remove(&p) {
+                            c.places.insert(p);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        s.change = None;
+    }
+
     /// The slider moves faster than the hardware is asked.
     fn slow_set(&mut self) {
         if let Some((light, v)) = self.pending
@@ -302,11 +368,21 @@ impl App for Settings {
         "Settings"
     }
     fn every(&self) -> Option<Duration> {
-        self.pending.map(|_| Duration::from_millis(100)).or((self.page == Page::Controllers).then_some(Duration::from_millis(50))).or((self.working() || self.asked_update.is_some()).then_some(Duration::from_millis(400))).or((self.page == Page::Look && !self.asked).then_some(Duration::from_millis(1)))
+        self.pending.map(|_| Duration::from_millis(100)).or((self.page == Page::Controllers).then_some(Duration::from_millis(50))).or((self.working() || self.storage.working() || self.asked_update.is_some()).then_some(Duration::from_millis(400))).or((matches!(self.page, Page::Look | Page::Storage) && !self.asked).then_some(Duration::from_millis(1)))
     }
     fn tick(&mut self, cx: &mut Cx) -> bool {
         if !self.asked {
             self.pictures(cx, 158, 100);
+            if self.page == Page::Storage {
+                self.add_up(cx);
+            }
+        }
+        if self.storage.working()
+            && let (Some(old), Some((_, new @ State::Working(_)))) = (&mut self.storage.change, modules::state())
+            && *old != new
+        {
+            *old = new;
+            return true;
         }
         self.slow_set();
         if self.page == Page::Controllers {
@@ -341,9 +417,24 @@ impl App for Settings {
         }
         false
     }
-    fn woke(&mut self, _: &mut Cx) {
+    fn woke(&mut self, cx: &mut Cx) {
         while let Ok(n) = self.news.1.try_recv() {
             match n {
+                News::Disk(d) => {
+                    if let Some(e) = self.storage.want.take().and_then(|w| d.apps.iter().chain(&d.left).find(|e| e.is(&w))) {
+                        self.storage.chosen = Some(Chosen::new(e.clone(), 0.0));
+                    }
+                    self.storage.disk = Some(*d);
+                }
+                News::Removed(s) => {
+                    if s == State::Done {
+                        *cx.scroll = self.storage.chosen.take().map_or(0.0, |c| c.from);
+                        self.storage.disk = None;
+                        reload();
+                    }
+                    self.storage.change = (s != State::Done).then_some(s);
+                    self.add_up(cx);
+                }
                 News::Photo(p, photo) => {
                     if let Some(x) = self.pictures.iter_mut().find(|x| x.0 == p) {
                         x.1 = photo;
@@ -383,7 +474,7 @@ impl App for Settings {
         };
         let all: Vec<_> = [
             (icons::PICTURE, l.t("Appearance"), Page::Look), (icons::SCREEN, l.t("Screen"), Page::Screen), (icons::VOLUME, l.t("Sound"), Page::Sound),
-            (icons::GLOBE, l.t("Internet"), Page::Internet), (icons::BLUETOOTH, l.t("Bluetooth"), Page::Bluetooth), (icons::PAD, l.t("Controllers"), Page::Controllers), (icons::PRINTER, l.t("Printers"), Page::Printers), (icons::BELL, l.t("Notifications"), Page::Notes), (icons::GRID, l.t("Apps"), Page::Apps), (icons::MODULES, l.t("Modules"), Page::Modules), (icons::DOCUMENT, l.t("Language"), Page::Language),
+            (icons::GLOBE, l.t("Internet"), Page::Internet), (icons::BLUETOOTH, l.t("Bluetooth"), Page::Bluetooth), (icons::PAD, l.t("Controllers"), Page::Controllers), (icons::PRINTER, l.t("Printers"), Page::Printers), (icons::BELL, l.t("Notifications"), Page::Notes), (icons::GRID, l.t("Apps"), Page::Apps), (icons::DISK, l.t("Storage"), Page::Storage), (icons::MODULES, l.t("Modules"), Page::Modules), (icons::DOCUMENT, l.t("Language"), Page::Language),
             (icons::RESTART, l.t("Updates"), Page::Updates), (icons::CLOCK, l.t("Time"), Page::Time), (icons::INFO, l.t("About"), Page::About),
         ].into_iter().filter(|p| !hidden(p.2)).collect();
         let step = ((ui.h - 96.0) / all.len() as f32).min(50.0);
@@ -401,8 +492,12 @@ impl App for Settings {
         let (x, right, top) = (304.0, ui.w - 32.0, 84.0);
         ui.clip(Some(Rect::new(280.0, 72.0, ui.w - 288.0, ui.h - 84.0)));
         let mut y = top - ui.scroll / ui.s;
+        if self.page == Page::Storage {
+            y = self.storage.draw(ui, y);
+        }
         let c = &self.config;
         match self.page {
+            Page::Storage => {}
             Page::Look => {
                 line(ui, y, l.t("Wallpaper"), l.t("Your own pictures appear here from the Pictures folder"), 0.0);
                 y += 62.0;
@@ -808,6 +903,7 @@ impl App for Settings {
                 });
             }
             Act::Light | Act::Volume => {}
+            Act::Storage(a) => self.storage_act(a, cx),
         }
     }
 
@@ -824,6 +920,9 @@ impl App for Settings {
     }
 
     fn key(&mut self, k: Keysym, text: &str, ctrl: bool, cx: &mut Cx) {
+        if self.page == Page::Storage && k == Keysym::Escape && self.storage.chosen.is_some() {
+            return self.storage_act(storage_page::Act::Back, cx);
+        }
         if self.page != Page::Time || ctrl {
             return;
         }

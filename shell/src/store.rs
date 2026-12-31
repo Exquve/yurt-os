@@ -6,8 +6,8 @@ use std::{collections::HashMap, sync::mpsc::{Receiver, Sender, channel}, time::{
 #[derive(Clone, PartialEq)]
 pub enum Act {
     Change(String, bool),
-    /// Removing asks once more
-    Sure(String),
+    /// Removing happens in Settings, where all its files are shown
+    Remove(String),
     Open(String),
     Start(String),
     Back,
@@ -73,7 +73,8 @@ pub struct Store {
     input: String,
     kind: usize,
     change: Option<(String, State)>,
-    sure: Option<String>,
+    /// The app Settings was opened for
+    leaving: Option<String>,
     news: (Sender<News>, Receiver<News>),
     typed: Option<Instant>,
     found: Vec<Module>,
@@ -120,7 +121,7 @@ impl Store {
         // steps of 7 mix the kinds
         let hero = (!new.is_empty()).then(|| (new[day * 7 % new.len()].id.clone(), None));
         Store {
-            all, popular: vec![], input: String::new(), kind: 0, change: None, sure: None, news: channel(), typed: None, found: vec![], search: Search::No, page: None,
+            all, popular: vec![], input: String::new(), kind: 0, change: None, leaving: None, news: channel(), typed: None, found: vec![], search: Search::No, page: None,
             logos: HashMap::new(), hero, asked: false, moves: !config.reduced_motion, lang: config.language,
         }
     }
@@ -137,6 +138,14 @@ impl Store {
     }
     fn working(&self) -> bool {
         matches!(self.change, Some((_, State::Working(_))))
+    }
+    /// Something was added or removed.
+    fn refresh(&mut self) {
+        self.all = all();
+        self.found.iter_mut().chain(&mut self.popular).for_each(|f| f.here = flathub::here(&f.id));
+        if let Some(p) = &mut self.page {
+            p.app.here = self.all.iter().chain(&self.found).chain(&self.popular).find(|m| m.id == p.app.id).is_some_and(|m| m.here);
+        }
     }
     /// Logos, the picture of the day and what is popular; once, when the window is there.
     fn first(&mut self, cx: &Cx) {
@@ -168,7 +177,6 @@ impl Store {
     }
     fn open(&mut self, id: &str, cx: &mut Cx) {
         let Some(app) = self.get(id).cloned() else { return };
-        self.sure = None;
         let from = self.page.as_ref().map_or(*cx.scroll, |p| p.from);
         *cx.scroll = 0.0;
         let (looks, lang, scale, name) = (app.looks.clone(), self.lang.clone(), cx.scale, app.id.clone());
@@ -425,11 +433,9 @@ impl Store {
             if m.opens.is_some() {
                 strong(ui, l.t("Open"), Some(Act::Start(m.id.clone())));
             }
-            if self.sure.as_ref() == Some(&m.id) {
-                strong(ui, l.t("Really remove?"), Some(Act::Change(m.id.clone(), false)));
-            } else if !self.working() {
+            if !self.working() {
                 let w = ui.width(l.t("Remove"), Weight::Semi, 15.0) + 44.0;
-                ui.button(l.t("Remove"), Rect::new(x, y, w, 40.0), Act::Sure(m.id.clone()));
+                ui.button(l.t("Remove"), Rect::new(x, y, w, 40.0), Act::Remove(m.id.clone()));
                 x += w + 12.0;
             }
         } else {
@@ -620,7 +626,8 @@ impl App for Store {
         let slides = self.page.as_ref().is_some_and(|p| p.slides && p.large.is_none());
         match () {
             _ if !self.asked || slides => Some(FRAME),
-            _ => (self.working() || self.typed.is_some()).then_some(Duration::from_millis(400)),
+            _ if self.working() || self.typed.is_some() => Some(Duration::from_millis(400)),
+            _ => self.leaving.is_some().then_some(Duration::from_secs(2)),
         }
     }
     fn tick(&mut self, cx: &mut Cx) -> bool {
@@ -644,6 +651,17 @@ impl App for Store {
                 return true;
             }
         }
+        if let Some(id) = &self.leaving {
+            let here = match self.get(id).and_then(|m| m.flathub.clone()) {
+                Some(f) => flathub::here(&f),
+                None => modules::apps().iter().any(|m| m.id == *id && m.here),
+            };
+            if !here {
+                self.leaving = None;
+                self.refresh();
+                return true;
+            }
+        }
         match (&mut self.change, modules::state()) {
             (Some((id, old)), Some((i, new @ State::Working(_)))) if *id == i && *old != new => {
                 *old = new;
@@ -662,15 +680,12 @@ impl App for Store {
             let page = self.page.as_mut();
             match n {
                 News::Change(id, s) => {
-                    if !matches!(s, State::Working(_)) {
-                        self.all = all();
-                        self.found.iter_mut().chain(&mut self.popular).for_each(|f| f.here = flathub::here(&f.id));
-                        let here = self.all.iter().chain(&self.found).chain(&self.popular).find(|m| m.id == id).map(|m| m.here);
-                        if let Some(p) = self.page.as_mut().filter(|p| p.app.id == id) {
-                            p.app.here = here.unwrap_or(false);
-                        }
-                    }
+                    let done = !matches!(s, State::Working(_));
                     self.change = Some((id, s));
+                    if done {
+                        self.refresh();
+                        continue;
+                    }
                 }
                 News::Found(words, found) if words == self.input.trim() => {
                     self.search = if found.is_some() { Search::Done } else { Search::Failed };
@@ -748,12 +763,16 @@ impl App for Store {
 
     fn act(&mut self, a: Act, cx: &mut Cx) {
         match a {
-            Act::Sure(id) => self.sure = Some(id),
+            Act::Remove(id) => {
+                if let Ok(me) = std::env::current_exe() {
+                    crate::apps::start(&[me.to_string_lossy().into_owned(), "settings".into(), "storage".into(), id.clone()]);
+                }
+                self.leaving = Some(id);
+            }
             Act::Open(id) => self.open(&id, cx),
             Act::Back => {
                 if let Some(p) = self.page.take() {
                     *cx.scroll = p.from;
-                    self.sure = None;
                 }
             }
             Act::Kind(i) => {
@@ -777,7 +796,6 @@ impl App for Store {
                 }
             }
             Act::Change(id, add) if !self.working() => {
-                self.sure = None;
                 self.change = Some((id.clone(), State::Working(1)));
                 let app = self.get(&id).and_then(|m| m.flathub.clone());
                 self.beside(cx, move |tell| {

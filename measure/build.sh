@@ -39,6 +39,8 @@ tar -C "$B/overlay" --owner=0 --group=0 --mode=u+w,go-w -c . | tar -C "$ROOT" --
 "$B/package.sh" "$WORK/shell/release/yurt-shell" "$WORK/packages" > /dev/null; V=$(ls -t "$WORK"/packages/yurt-desktop_*.deb | head -1 | sed 's/.*_\(.*\)_amd64.deb/\1/')
 rm -rf "$ROOT/usr/share/yurt/home"; mkdir -p "$ROOT/run/packages"; cp "$WORK"/packages/yurt-*"_${V}_"*.deb "$ROOT/run/packages/"
 chroot "$ROOT" sh -c 'dpkg -i --force-confnew /run/packages/*.deb' > "$WORK/packages.log" 2>&1 || { cat "$WORK/packages.log"; exit 1; }; rm -r "$ROOT/run/packages"
+# what the system consists of: everything else was added by its user
+chroot "$ROOT" dpkg-query -W -f '${Package}\n' | sort -u > "$ROOT/usr/share/yurt/base-packages"
 [ -z "${DEV:-}" ] || cp "$B"/dev/usr/local/bin/* "$ROOT/usr/local/bin/"  # see dev/
 chroot "$ROOT" chown -R yurt:yurt /home/yurt; chmod 440 "$ROOT/etc/sudoers.d/yurt"
 echo yurt > "$ROOT/etc/hostname"; printf '127.0.0.1 localhost yurt\n' > "$ROOT/etc/hosts"; echo LANG=C.UTF-8 > "$ROOT/etc/default/locale"

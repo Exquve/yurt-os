@@ -12,8 +12,10 @@ for f in "${CURL_CA_BUNDLE:-}" "${SSL_CERT_FILE:-}"; do [ ! -f "$f" ] || install
 printf '#!/bin/sh\nexit 101\n' > "$M/usr/sbin/policy-rc.d"; chmod 755 "$M/usr/sbin/policy-rc.d"
 run(){ chroot "$M" /usr/lib/yurt/yurt-module "$1"; echo $?; }
 list(){ chroot "$M" dpkg-query -W -f '${db:Status-Status} ${Package}\n' | sort; }
+# names of all files; lists, reports and dpkg's own copies change all the time
+files(){ (cd "$M" && find etc usr var opt home root -xdev \( -path var/lib/apt -o -path var/cache -o -path var/log -o -path var/lib/yurt -o -path var/lib/dpkg -o -name __pycache__ \) -prune -o -print | sort); }
 state(){ cat "$M/run/yurt/module"; }
-names=$(cd "$B/overlay/usr/share/yurt/modules" && ls ./*.conf | sed 's|./||;s|\.conf$||'); first=$(list)
+names=$(cd "$B/overlay/usr/share/yurt/modules" && ls ./*.conf | sed 's|./||;s|\.conf$||'); first=$(list); all=$(files)
 if [ -n "${2:-}" ]; then names=$2; else names=$(grep -v nvidia <<< "$names"); fi
 check "an unknown name is refused" "$(run 'add-nothing' | tail -1)" 2
 check "a path is refused" "$(run 'add-../../etc/x' | tail -1)" 2
@@ -24,7 +26,7 @@ for n in $names; do
   echo "   $n: $(($(du -sm "$M/usr" | cut -f1) - size)) MB, new: $(comm -13 <(echo "$first") <(list) | cut -d' ' -f2 | tr '\n' ' ')"
   check "$n is removed" "$(run "remove-$n" | tail -1) $(state)" "0 $n done"
   up=$(sed -n 's/^inside *= *//p' "$c"); [ -z "$up" ] || run "remove-$up" > /dev/null # the one around it came along and stays
-  check "$n leaves nothing" "$(diff <(echo "$first") <(list))" ""
+  check "$n leaves no package" "$(diff <(echo "$first") <(list))" ""; check "$n leaves no file" "$(diff <(echo "$all") <(files) | grep '^[<>]' | head -20)" ""
 done
 [ -z "${2:-}" ] || exit $H
 # a package that another program needs by now must stay with it

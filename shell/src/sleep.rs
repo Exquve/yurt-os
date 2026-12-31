@@ -96,6 +96,36 @@ pub fn memory(id: &str) -> Option<u64> {
     (!g.is_empty()).then(|| g.iter().flat_map(|g| read(g.join("memory.stat")).lines().filter_map(|l| l.strip_prefix("anon ").or(l.strip_prefix("shmem "))?.parse::<u64>().ok()).collect::<Vec<_>>()).sum())
 }
 
+/// Does any program of the app run, with or without a window?
+pub fn running(id: &str) -> bool {
+    let own = program(id).filter(|p| !p.ends_with("flatpak"));
+    scopes(id).iter().any(|g| !programs(g).is_empty())
+        || own.is_some_and(|p| crate::tasks::pids().any(|n| fs::read_link(format!("/proc/{n}/exe")).is_ok_and(|x| x == p || apps::in_folder_of(&p, &x))))
+}
+
+/// Ends what an app left running after its last window. It is asked first; what does not listen for ten seconds is ended by force.
+pub fn stop(id: &str) -> bool {
+    wake(id);
+    for (signal, seconds) in [(libc::SIGTERM, 10), (libc::SIGKILL, 3)] {
+        let groups = scopes(id);
+        let mut all: Vec<i32> = groups.iter().flat_map(|g| read(g.join("cgroup.procs")).lines().filter_map(|p| p.parse().ok()).collect::<Vec<i32>>()).collect();
+        if let Some(p) = program(id).filter(|p| !p.ends_with("flatpak")) {
+            all.extend(crate::tasks::pids().filter(|n| fs::read_link(format!("/proc/{n}/exe")).is_ok_and(|x| x == p || apps::in_folder_of(&p, &x))).map(|n| n as i32));
+        }
+        for p in all {
+            // SAFETY: a plain system call; the kernel refuses other users' processes.
+            unsafe { libc::kill(p, signal) };
+        }
+        for _ in 0..seconds * 5 {
+            if !running(id) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+    !running(id)
+}
+
 pub fn wake(id: &str) {
     set(&scopes(id), false);
 }

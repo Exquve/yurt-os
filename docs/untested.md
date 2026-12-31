@@ -19,6 +19,7 @@ If you do, please open an issue and tell what happened, whether it worked or not
 | Flathub apps | Adding and removing one app in a container | Large apps, their updates |
 | Showing the screen to others | The question window | A real video call |
 | German, Spanish, French and Italian | Every text is there and fits | Reading by native speakers |
+| Storage: removing an app with its traces | A made-up app and five real ones, all files compared before and after | Chrome, Steam and large games with real sign-ins and saves; packages from elsewhere |
 | Giving memory back over hours | One round in a virtual computer | Several hours on a real computer |
 | Lock before sleep | Nothing | Everything |
 | Game mode | One light game on an old Intel laptop | Heavy games, Steam |

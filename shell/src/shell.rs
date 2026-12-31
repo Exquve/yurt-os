@@ -152,6 +152,10 @@ pub struct Shell {
     /// Whether a program that is not ours is open, and when its helpers end after the last one
     others: bool,
     end_helpers: Option<Instant>,
+    /// New hidden folders in the home folder, and when to look whose they are
+    traces: Option<crate::storage::Watch>,
+    fresh: Vec<std::path::PathBuf>,
+    look: Option<Instant>,
 }
 
 pub fn run() -> Result<(), String> {
@@ -239,6 +243,9 @@ pub fn run() -> Result<(), String> {
         next_set: now,
         others: false,
         end_helpers: None,
+        traces: crate::storage::Watch::new(),
+        fresh: vec![],
+        look: None,
     };
     s.quiet = s.config.quiet;
     crate::modules::full_speed(false);
@@ -252,10 +259,10 @@ pub fn run() -> Result<(), String> {
         let wait = s.update(&qh);
         conn.flush().map_err(|e| e.to_string())?;
         let Some(guard) = queue.prepare_read() else { continue };
-        let mut fds = [guard.connection_fd().as_fd().as_raw_fd(), socket.as_raw_fd(), s.bus.as_ref().map_or(-1, |b| b.fd()), s.panel.as_ref().and_then(|p| p.wifi.as_ref()).map_or(-1, |w| w.fd())]
+        let mut fds = [guard.connection_fd().as_fd().as_raw_fd(), socket.as_raw_fd(), s.bus.as_ref().map_or(-1, |b| b.fd()), s.panel.as_ref().and_then(|p| p.wifi.as_ref()).map_or(-1, |w| w.fd()), s.traces.as_ref().map_or(-1, |t| t.fd())]
             .map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 });
-        // SAFETY: `fds` is an array of four valid entries; negative numbers are skipped.
-        let n = unsafe { libc::poll(fds.as_mut_ptr(), 4, wait.as_millis().min(60_000) as i32 + 1) };
+        // SAFETY: `fds` is an array of five valid entries; negative numbers are skipped.
+        let n = unsafe { libc::poll(fds.as_mut_ptr(), 5, wait.as_millis().min(60_000) as i32 + 1) };
         if n <= 0 {
             continue;
         }
@@ -283,6 +290,14 @@ pub fn run() -> Result<(), String> {
         }
         if fds[3].revents != 0 {
             s.wifi_news();
+        }
+        if fds[4].revents != 0 {
+            let new = s.traces.as_mut().map(|t| t.read()).unwrap_or_default();
+            if !new.is_empty() {
+                // by then the app has opened something in it
+                s.look.get_or_insert(Instant::now() + Duration::from_secs(2));
+                s.fresh.extend(new);
+            }
         }
     }
 }
@@ -646,6 +661,15 @@ impl Shell {
         if let Some(t) = self.panel_time(now) {
             wake = wake.min(t);
         }
+        if let Some(t) = self.look {
+            if now >= t {
+                self.look = None;
+                let new = std::mem::take(&mut self.fresh);
+                std::thread::spawn(move || crate::storage::note(new));
+            } else {
+                wake = wake.min(t);
+            }
+        }
         if let Some(t) = self.end_helpers {
             if now >= t {
                 self.end_helpers = None;
@@ -691,7 +715,7 @@ impl Shell {
         }
         if self.waiting_frame {
             // the window manager says when to go on; when the bar is hidden it says nothing
-            let other = [self.held.as_ref().map(|h| h.2), self.pending.map(|_| self.next_set), self.end_helpers].into_iter().flatten().min();
+            let other = [self.held.as_ref().map(|h| h.2), self.pending.map(|_| self.next_set), self.end_helpers, self.look].into_iter().flatten().min();
             return other.map_or(self.next_status, |o| o.min(self.next_status)).saturating_duration_since(now);
         }
         wake.saturating_duration_since(now)

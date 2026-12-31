@@ -337,6 +337,7 @@ impl Files {
             turned: c.order.starts_with('-'),
         };
         f.want = f.painter(wake);
+        f.trash = to.as_deref() == Some(Path::new("trash"));
         // a file opens its folder and is chosen
         let to = to.and_then(|t| fs::canonicalize(t.to_str().and_then(|t| t.strip_prefix("file://")).map_or(t.clone(), PathBuf::from)).ok());
         match to {

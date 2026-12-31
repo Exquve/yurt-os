@@ -2,10 +2,13 @@
 # Adds or removes a module, or an app of "Get apps": yurt-module add-NAME | remove-NAME. Runs as root, started by yurt-module@.service.
 # Progress for Settings is in /run/yurt/module: "NAME PERCENT", "NAME done" or "NAME failed REASON".
 set -u; export DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8
-[[ ${1:-} =~ ^(add|remove)-([a-z0-9]+)$ ]] || { echo "usage: yurt-module add-NAME | remove-NAME"; exit 2; }
-WHAT=${BASH_REMATCH[1]} NAME=${BASH_REMATCH[2]}; LIST=/usr/share/yurt/modules HAVE=/var/lib/yurt/modules
-[ -f "$LIST/$NAME.conf" ] || LIST=/usr/share/yurt/apps
-[ -f "$LIST/$NAME.conf" ] || { echo "no module named $NAME"; exit 2; }
+LIST=/usr/share/yurt/modules HAVE=/var/lib/yurt/modules BASE=/usr/share/yurt/base-packages; A=${1:-}; A=${A//\\x2b/+}
+if [[ $A =~ ^drop-([a-z0-9][a-z0-9.+-]+)$ ]]; then # a package from elsewhere, never a part of the system
+  WHAT=drop NAME=${BASH_REMATCH[1]}; { [ -s "$BASE" ] && ! grep -qxF "$NAME" "$BASE" && [[ $NAME != yurt-* ]]; } || { echo "$NAME belongs to the system"; exit 2; }
+elif [[ $A =~ ^(add|remove)-([a-z0-9]+)$ ]]; then WHAT=${BASH_REMATCH[1]} NAME=${BASH_REMATCH[2]}
+else echo "usage: yurt-module add-NAME | remove-NAME | drop-PACKAGE"; exit 2; fi
+[ "$WHAT" = drop ] || [ -f "$LIST/$NAME.conf" ] || LIST=/usr/share/yurt/apps
+[ "$WHAT" = drop ] || [ -f "$LIST/$NAME.conf" ] || { echo "no module named $NAME"; exit 2; }
 mkdir -p /run/yurt "$HAVE"; exec 9> /run/yurt/lock; flock 9
 get(){ sed -n "s/^$2 *= *//p" "$LIST/$1.conf"; }
 say(){ echo "$NAME $*" > /run/yurt/module.new; mv /run/yurt/module.new /run/yurt/module; }
@@ -60,10 +63,18 @@ remove(){
   drop "$m" || fail "remove"
 }
 
+# with what only came for it; packages our own modules brought stay with them
+drop_package(){
+  local all; all=$(apt-get -s purge --autoremove "$1" 2>/dev/null | awk '/^(Purg|Remv)/{print $2}' | sort -u | comm -23 - <(cat "$BASE" "$HAVE"/.packages-* 2>/dev/null | sort -u))
+  grep -qxF "$1" <<< "$all" || fail "remove"
+  printf '%s\n' "$all" > "$HAVE/.packages-$1"; drop "$1" || { rm -f "$HAVE/.packages-$1"; fail "remove"; }
+}
+
 say 1; dpkg --configure -a > /run/yurt/module.log 2>&1 9>&- || fail "dpkg"
 if [ "$WHAT" = add ]; then
   # a day old list of packages is good enough
   if [ -z "$(find /var/lib/apt/lists -maxdepth 1 -name '*Packages*' -mmin -1440 2>/dev/null | head -1)" ]; then say 3; /usr/lib/yurt/yurt-lists > /run/yurt/module.log 2>&1 9>&- || fail "internet"; fi
   say 10; add "$NAME"; apt-get clean
+elif [ "$WHAT" = drop ]; then drop_package "$NAME"
 else remove "$NAME"; fi
 say "done"

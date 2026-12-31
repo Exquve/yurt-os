@@ -10,6 +10,8 @@ pub enum Act {
     Advanced,
     /// Close, stop, or end by force
     End(String),
+    /// Shows or hides what the system consists of
+    Parts,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -30,6 +32,8 @@ struct Known {
 
 struct Row {
     id: String,
+    /// A program without an entry in the menu, such as one that was started in the terminal
+    job: Option<String>,
     pids: Vec<u32>,
     cpu: f32,
     memory: u64,
@@ -57,6 +61,9 @@ pub struct Tasks {
     known: Vec<Known>,
     rows: Vec<Row>,
     system: Use2,
+    /// What the system consists of, the largest first
+    parts: Vec<(String, u64)>,
+    open: bool,
     before: HashMap<u32, Use>,
     totals: (u64, u64, u64, u64),
     at: Option<Instant>,
@@ -148,6 +155,29 @@ fn belongs(k: &Known, exe: &Path, word: Option<&str>) -> bool {
     exe == k.exe || apps::in_folder_of(&k.exe, exe)
 }
 
+/// Which part of the system a program belongs to; its own name when it is none we know.
+fn part(name: &str) -> &str {
+    match name {
+        "labwc" | "swaybg" | "Xwayland" => "Windows and screen",
+        "yurt-shell" => "Bar and panels",
+        n if n.starts_with("pipewire") || n == "wireplumber" => "Sound",
+        "iwd" | "systemd-network" | "systemd-resolve" | "bluetoothd" => "Network",
+        n if n.starts_with("systemd") || n.starts_with("dbus") || n.starts_with("polkit") || matches!(n, "(sd-pam)" | "login" | "agetty" | "init") => "Services",
+        n => n,
+    }
+}
+
+/// A name for a program that is not in the menu.
+fn title(comm: &str, cmdline: &str) -> String {
+    let first = cmdline.split('\0').next().and_then(|c| c.split(' ').next()).and_then(|c| c.rsplit('/').next()).unwrap_or_default();
+    // some name themselves after their version
+    if comm.is_empty() || comm.starts_with(|c: char| c.is_ascii_digit()) { first.into() } else { comm.into() }
+}
+
+fn is_shell(comm: &str) -> bool {
+    matches!(comm.trim_start_matches('-'), "bash" | "sh" | "dash" | "zsh" | "fish" | "login" | "sudo" | "su")
+}
+
 impl Tasks {
     pub fn new(_: &Wake, _: &Lang) -> Self {
         let lang = crate::config::Config::load().language;
@@ -156,12 +186,13 @@ impl Tasks {
             .filter_map(|app| {
                 let own = app.exec.first().is_some_and(|e| e.ends_with("yurt-shell"));
                 // an app that runs in the terminal is counted there
-                (app.exec.get(1).map(String::as_str) != Some("-e")).then_some(())?;
+                let terminal = app.exec.first().is_some_and(|e| e.rsplit('/').next() == Some("foot"));
+                (!terminal || app.exec.len() == 1).then_some(())?;
                 Some(Known { exe: apps::program(app.exec.first()?)?, word: own.then(|| app.exec.get(1).cloned()).flatten(), app, icon: None })
             })
             .collect();
         let mut t = Tasks {
-            advanced: crate::config::Config::load().advanced, known, rows: vec![], system: Use2::default(), before: HashMap::new(), totals: (0, 0, 0, 0), at: None, memory: (0, 1),
+            advanced: crate::config::Config::load().advanced, known, rows: vec![], system: Use2::default(), parts: vec![], open: false, before: HashMap::new(), totals: (0, 0, 0, 0), at: None, memory: (0, 1),
             cpu: Graph::default(), ram: Graph::default(), disk: Graph::default(), net: Graph::default(), gpu: gpu().map(|_| Graph::default()), heat: None, asked: HashMap::new(),
         };
         t.measure();
@@ -173,6 +204,9 @@ impl Tasks {
             parent: u32,
             app: Option<usize>,
             now: Use,
+            comm: String,
+            /// Not a part of the system: from the home folder or added by hand
+            foreign: bool,
         }
         let me = std::env::current_exe().ok();
         let mut all: HashMap<u32, P> = HashMap::new();
@@ -181,29 +215,50 @@ impl Tasks {
             let Some((parent, ticks)) = stat(&read(format!("{d}/stat"))) else { continue };
             let s = read(format!("{d}/status"));
             let io = read(format!("{d}/io"));
-            let app = fs::read_link(format!("{d}/exe")).ok().and_then(|exe| {
+            let exe = fs::read_link(format!("{d}/exe")).ok();
+            let foreign = exe.as_ref().is_some_and(|e| ["/home/", "/opt/", "/usr/local/"].iter().any(|p| e.starts_with(p)));
+            let app = exe.and_then(|exe| {
                 let word = (Some(&exe) == me.as_ref()).then(|| read(format!("{d}/cmdline")).split('\0').nth(1).map(String::from)).flatten();
                 self.known.iter().position(|k| belongs(k, &exe, word.as_deref()))
             });
             let now = Use { ticks, memory: number(&s, "RssAnon:") * 1024, disk: number(&io, "read_bytes:") + number(&io, "write_bytes:") };
-            all.insert(pid, P { parent, app, now });
+            all.insert(pid, P { parent, app, now, comm: read(format!("{d}/comm")).trim().into(), foreign });
         }
         let (busy, passed) = cpu(&read("/proc/stat"));
         let (disk, net) = (disks(&read("/proc/diskstats")), net(&read("/proc/net/dev")));
         let secs = self.at.map_or(1.0, |a| a.elapsed().as_secs_f32()).max(0.05);
         let first = self.at.is_none();
         let ticks = (passed - self.totals.1.min(passed)).max(1) as f32;
-        let mut sum: HashMap<usize, Row> = HashMap::new();
+        let mut sum: HashMap<String, Row> = HashMap::new();
+        let mut parts: HashMap<String, u64> = HashMap::new();
         for (&pid, p) in &all {
             // a program started by an app counts for that app
             let (mut app, mut up, mut steps) = (p.app, p.parent, 0);
+            // the highest one below the terminal that is no shell, or that was added by hand
+            let (mut below, mut strange) = (Some(pid).filter(|_| !is_shell(&p.comm)), Some(pid).filter(|_| p.foreign));
             while app.is_none() && up > 1 && steps < 40 {
                 let Some(q) = all.get(&up) else { break };
+                if q.app.is_none() {
+                    below = Some(up).filter(|_| !is_shell(&q.comm)).or(below);
+                    strange = Some(up).filter(|_| q.foreign).or(strange);
+                }
                 (app, up, steps) = (q.app, q.parent, steps + 1);
             }
-            let Some(app) = app else { continue };
+            let job = match app {
+                Some(a) if self.known[a].app.terminal && p.app.is_none() => below,
+                Some(_) => None,
+                None => strange,
+            }.and_then(|j| Some(title(&all.get(&j)?.comm, &read(format!("/proc/{j}/cmdline")))));
+            let id = match (&job, app) {
+                (Some(j), _) => format!("job:{j}"),
+                (None, Some(a)) => self.known[a].app.id.clone(),
+                _ => {
+                    *parts.entry(part(&p.comm).to_string()).or_default() += p.now.memory;
+                    continue;
+                }
+            };
             let old = self.before.get(&pid).copied().unwrap_or(p.now);
-            let r = sum.entry(app).or_insert_with(|| Row { id: self.known[app].app.id.clone(), pids: vec![], cpu: 0.0, memory: 0, disk: 0.0 });
+            let r = sum.entry(id.clone()).or_insert_with(|| Row { id, job, pids: vec![], cpu: 0.0, memory: 0, disk: 0.0 });
             r.pids.push(pid);
             r.cpu += (p.now.ticks - old.ticks.min(p.now.ticks)) as f32 * 100.0 / ticks;
             r.memory += p.now.memory;
@@ -227,6 +282,10 @@ impl Tasks {
 
         let mut rows: Vec<Row> = sum.into_values().collect();
         for r in &mut rows {
+            // what runs in the terminal has a row of its own
+            if r.job.is_some() || self.known.iter().any(|k| k.app.id == r.id && k.app.terminal) {
+                continue;
+            }
             // parts of it may have been started elsewhere
             r.memory = r.memory.max(crate::sleep::memory(&r.id).unwrap_or(0));
         }
@@ -237,6 +296,12 @@ impl Tasks {
             memory: self.memory.0.saturating_sub(rows.iter().map(|r| r.memory).sum()),
             disk: (self.disk.last() - rows.iter().map(|r| r.disk).sum::<f32>()).max(0.0),
         };
+        let mut parts: Vec<_> = parts.into_iter().filter(|p| p.1 > 1_000_000).collect();
+        parts.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        parts.truncate(8);
+        let rest = self.system.memory.saturating_sub(parts.iter().map(|p| p.1).sum());
+        parts.push(("Linux itself and files kept at hand".into(), rest));
+        self.parts = parts;
         self.asked.retain(|id, _| rows.iter().any(|r| r.id == *id));
         self.rows = rows;
     }
@@ -268,26 +333,33 @@ impl Tasks {
     }
 
     fn row(&mut self, ui: &mut Ui<Act>, i: Option<usize>, r: Rect, cols: &[f32]) {
-        ui.round(r, 20.0, CARD);
+        let over = i.is_none() && ui.hit(r, Act::Parts);
+        ui.round(r, 20.0, if over { Color::TEXT.alpha(0.14) } else { CARD });
         let mid = r.y + r.h / 2.0;
         let tile = Rect::new(r.x + 16.0, mid - 22.0, 44.0, 44.0);
         let l = ui.lang;
         let (name, state, warm, end, cpu, memory, disk) = match i {
             None => {
                 ui.tile(icons::CHIP, tile, Color(86, 105, 109, 1.0));
-                (l.t("System").to_string(), l.t("Linux, desktop and sound").to_string(), false, None, self.system.cpu, self.system.memory, self.system.disk)
+                (l.t("System").to_string(), l.t(if self.open { "Linux, desktop and sound" } else { "Click to see what it consists of" }).to_string(), false, None, self.system.cpu, self.system.memory, self.system.disk)
             }
             Some(i) => {
                 let row = &self.rows[i];
                 let n = Self::windows(&row.id, ui.windows);
-                let Some(k) = self.known.iter_mut().find(|k| k.app.id == row.id) else { return };
-                ui.app_icon(&k.app, &mut k.icon, tile);
-                let name = k.app.name.clone();
+                let name = if let Some(j) = &row.job {
+                    ui.tile(icons::TERMINAL, tile, Color(52, 73, 79, 1.0));
+                    j.clone()
+                } else {
+                    let Some(k) = self.known.iter_mut().find(|k| k.app.id == row.id) else { return };
+                    ui.app_icon(&k.app, &mut k.icon, tile);
+                    k.app.name.clone()
+                };
                 let stuck = self.stuck(&row.id);
                 let state = match n {
                     _ if stuck => l.t("Does not answer").to_string(),
                     _ if self.asked.contains_key(&row.id) => l.t("Closing…").to_string(),
                     _ if crate::sleep::asleep(&row.id) => l.t("Asleep").to_string(),
+                    0 if row.job.is_some() => l.t("Not a part of Yurt OS").to_string(),
                     0 => l.t("Running in background").to_string(),
                     1 => l.t("1 window open").to_string(),
                     n => l.tn("{n} windows open", n),
@@ -383,8 +455,16 @@ impl App for Tasks {
             }
             at += step;
         }
+        if self.open {
+            for (name, memory) in &self.parts {
+                ui.text(l.t(name), Weight::Medium, 15.0, x + 76.0, at + 12.0, Color::SOFT);
+                ui.right(&l.size(*memory), Weight::Medium, 15.0, cols[cols.len() - 2], at + 12.0, Color::SOFT);
+                at += 30.0;
+            }
+        }
         ui.clip(None);
-        ui.deepest = ((self.rows.len() + 1) as f32 * step - (step - tall) - list.h) * ui.s;
+        let more = if self.open { self.parts.len() as f32 * 30.0 + 10.0 } else { 0.0 };
+        ui.deepest = ((self.rows.len() + 1) as f32 * step - (step - tall) + more - list.h) * ui.s;
     }
 
     fn act(&mut self, a: Act, cx: &mut Cx) {
@@ -394,6 +474,7 @@ impl App for Tasks {
                 *cx.scroll = 0.0;
                 let _ = crate::config::save("tasks", if self.advanced { "advanced" } else { "simple" });
             }
+            Act::Parts => self.open = !self.open,
             Act::End(id) => {
                 let Some(row) = self.rows.iter().find(|r| r.id == id) else { return };
                 let mine: Vec<_> = cx.windows.iter().filter(|w| w.app.eq_ignore_ascii_case(&id)).collect();
@@ -425,6 +506,12 @@ mod tests {
         let line = |n: &str| format!("8 0 {n} 1 0 100 0 1 0 50 0 0 0 0\n");
         assert_eq!(disks(&(line("sda") + &line("sda1") + &line("nvme0n1") + &line("nvme0n1p2") + &line("loop0") + &line("zram0"))), 2 * 150 * 512);
         assert_eq!(net("Inter-|\n face |bytes\n lo: 9 0 0 0 0 0 0 0 9 0\nwlan0: 5 0 0 0 0 0 0 0 7 0\n"), 12);
+    }
+    #[test]
+    fn names_of_programs() {
+        assert_eq!((title("2.1.7", "/home/a/.local/bin/claude\0--x"), title("node", "node\0a.js"), title("", "")), ("claude".into(), "node".into(), "".into()));
+        assert_eq!((part("wireplumber"), part("systemd-udevd"), part("whatever")), ("Sound", "Services", "whatever"));
+        assert!(is_shell("-bash") && !is_shell("claude"));
     }
     #[test]
     fn helpers_belong_to_their_app() {

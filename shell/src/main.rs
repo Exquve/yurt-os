@@ -23,6 +23,8 @@ mod settings;
 mod share;
 mod shell;
 mod sleep;
+mod storage;
+mod storage_page;
 mod store;
 mod system;
 mod tasks;

@@ -32,8 +32,8 @@ It also contains the apps every desktop needs:
 | Files | Super+E | folders as large or small pictures or as a list, copy, move, rename, search, trash, USB drives, ZIP and other archives |
 | Viewer | open a file | photos and PDF: zoom, turn, slide show, print. No search, copying text or forms in PDF yet |
 | Text | open a file | notes and program files, with undo and search; unsaved text survives a crash |
-| Settings | Super+I | wallpaper, bar, motion, text size, screen, sound, internet, notifications, language, time |
-| Tasks | Ctrl+Shift+Esc | what each app uses, closes or stops it; Advanced adds graphs, disk and network |
+| Settings | Super+I | wallpaper, bar, motion, text size, screen, sound, internet, notifications, storage, language, time |
+| Tasks | Ctrl+Shift+Esc | what each app uses, closes or stops it; programs in the terminal have their own rows, and a click on System shows its parts; Advanced adds graphs, disk and network |
 
 Videos and music open in [mpv](https://mpv.io). When an app wants to show your screen to others, a window asks which screen, or refuses.
 
@@ -63,6 +63,15 @@ Debian's packages come signed from Debian, Chrome's from Google. Our own program
 ### Get apps
 
 Well-known programs (Firefox, Chrome, LibreOffice, VLC, GIMP, Steam and others) as cards with their logos, by kind. A click opens the page of an app: pictures, a description, its maker, where it comes from and how much disk it needs. Most come from Debian, Chrome from Google. The search also finds the apps of [Flathub](https://flathub.org), such as Discord and Spotify; the page says whether Flathub has checked the maker. Logos, pictures and descriptions are fetched from Flathub when the window is open and kept for a month; without internet the list still works. Flatpak itself is only installed with the first of them, and they update once a day. Any other Debian program can be added in the terminal with `sudo apt install`. A program is a short file in `measure/overlay/usr/share/yurt/apps`.
+
+### Removing an app with everything it left
+
+Settings > Storage shows what fills the disk, every app that was added in any way, and what removed apps left behind.
+Removing an app takes its packages, settings, sign-ins, saved data and temporary files, each with a tick. Files you saved in your own folders stay.
+
+While you use an app, the shell notes which new hidden folders in your home folder it makes (in `~/.local/state/yurt/traces`), so folders with names that tell nothing are found too.
+A folder that only might belong to an app is not ticked. Folders made before Yurt OS kept notes are found by their names or listed as unknown.
+In a terminal: `yurt-shell remove APP`.
 
 ### Modules
 
