@@ -65,6 +65,8 @@ pub fn own(id: &str) -> Option<(&'static str, crate::draw::Color)> {
         "yurt-install" => (DOWNLOAD, Color(190, 112, 60, 1.0)),
         "yurt-settings" => (SLIDERS, Color(111, 130, 133, 1.0)),
         "yurt-share" => (SCREEN, Color(190, 112, 60, 1.0)),
+        "galculator" => (CALCULATOR, Color(74, 130, 118, 1.0)),
+        "org.gnome.DiskUtility" => (DISK, Color(96, 116, 150, 1.0)),
         "mpv" => (VIDEO, Color(183, 92, 128, 1.0)),
         "yurt-text" => (DOCUMENT, Color(74, 140, 122, 1.0)),
         "yurt-view" => (PICTURE, Color(143, 119, 183, 1.0)),
@@ -81,3 +83,5 @@ pub const LIST: &str = "M9 6.500h11M9 12h11M9 17.500h11M4.500 6.500h.500M4.500 1
 pub const DOWN: &str = "M6 9.500l6 6l6-6";
 pub const UP: &str = "M6 14.500l6-6l6 6";
 pub const PHONE: &str = "M9 3h6a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-6a2 2 0 0 1-2-2v-14a2 2 0 0 1 2-2zM11 18h2";
+pub const CALCULATOR: &str = "M7 3h10a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-10a2 2 0 0 1-2-2v-14a2 2 0 0 1 2-2zM8.500 7h7v2.500h-7zM8.500 13.500h.100M12 13.500h.100M15.500 13.500h.100M8.500 17h.100M12 17h.100M15.500 17h.100";
+pub const DISK: &str = "M6 4h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-12a2 2 0 0 1-2-2v-12a2 2 0 0 1 2-2zM4 14h16M16.500 17h.100M8 17h4";

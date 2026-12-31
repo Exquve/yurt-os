@@ -22,10 +22,17 @@ key(){ wtype -s 300 "$@"; sleep .5; }
 "$1" open menu; sleep .6; shot menu; key foot -s 300 -k Return; sleep .6; check "$(wlrctl toplevel list | grep -c foot)" = 2 "the menu finds and starts an app"
 "$1" open control; sleep .8; shot control; key -k Escape
 "$1" open day; sleep .8; shot day; key -k Escape; sleep .5
+for PY in python3 /usr/bin/python3 /usr/bin/python3.12; do "$PY" -c 'import dbus, gi' 2>/dev/null && break; PY=; done
+if [ -n "$PY" ]; then # a pretend player; the places are those of the 1280x720 screen of these tests
+  mkdir -p "$T/Music"; "$PY" "$(dirname "$0")/tests/player.py" "" "file://$T/Music/a%20song.mp3" > "$T/player" & N=$!; sleep 1.5
+  "$1" open music; sleep .8; shot music; key -k space; key -k Right; "$1" open music; sleep .8; kill $N
+  check "$(tr '\n' ' ' < "$T/player")" = "CALL PlayPause CALL Next " "the player that grows out of the bar works"; sleep .5
+fi
 mkdir -p "$T"/{A,B}; echo one > "$T/A/x.txt"; echo old > "$T/B/x.txt"; "$1" files "$T/A" 2>>"$T/shell.log" & F=$!; sleep 1; shot files
 key -k Right -s 100 -M ctrl c -m ctrl -s 100 -k BackSpace -s 200 -k Escape; kill -0 $F; check $? = 0 "files: moves about with the keys"; kill $F
 "$1" files "$T/A" 2>>"$T/shell.log" & F=$!; sleep 1; key -k Right -k F2 -s 100 new -k Return; check "$(ls "$T/A")" = new.txt "files: a new name keeps the ending"
 key -k Delete; check "$(ls "$T/A")$(ls "$T/.local/share/Trash/files")" = new.txt "files: Delete moves to the trash"; kill $F
+"$1" files "$T/B" 2>>"$T/shell.log" & F=$!; sleep 1; key -M ctrl 3 -m ctrl; shot list; check "$(grep -c '^files = list' "$T/.config/yurt/shell.conf")" = 1 "files: the list is remembered"; kill $F
 printf 'one\r\ntwo\r\n' > "$T/B/t.txt"; "$1" text "$T/B/t.txt" 2>>"$T/shell.log" & F=$!; sleep 1; key -k End -s 100 "ş!" -s 100 -M ctrl s -m ctrl; shot text
 printf 'oneş!\r\ntwo\r\n' | cmp -s - "$T/B/t.txt"; check $? = 0 "text: saves what was typed and keeps the line endings"
 key lost -s 200; sleep 4.5; kill -9 $F; "$1" text "$T/B/t.txt" 2>>"$T/shell.log" & F=$!; sleep 1; key -M ctrl s -m ctrl; check "$(grep -c lost "$T/B/t.txt")" = 1 "text: unsaved words come back after a crash"

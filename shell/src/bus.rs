@@ -370,7 +370,7 @@ fn track(m: &MarshalledMessage) -> Option<Track> {
         length: micro(meta.get("mpris:length")),
         position: micro(all.get("Position")),
         at: Instant::now(),
-        url: text("xesam:url").to_string(),
+        url: text("xesam:url").chars().take(4096).collect(),
         id: meta.get("mpris:trackid").and_then(|v| v.get::<rustbus::wire::ObjectPath<&str>>().ok().map(|p| p.as_ref().to_string()).or(v.get::<&str>().ok().map(str::to_string))).unwrap_or_default(),
         previous: yes("CanGoPrevious"),
         next: yes("CanGoNext"),

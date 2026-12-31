@@ -229,6 +229,11 @@ impl Store {
         });
         match i {
             Some(i) => ui.cv.image(i, r.x * ui.s, r.y * ui.s, 1.0),
+            None if m.opens.as_deref().and_then(icons::own).is_some() => {
+                if let Some((i, c)) = m.opens.as_deref().and_then(icons::own) {
+                    ui.tile(i, r, c);
+                }
+            }
             None => {
                 ui.round(r, r.w * 0.24, Color(52, 73, 79, 1.0));
                 let letter: String = m.name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
@@ -282,9 +287,17 @@ impl Store {
         self.pill(ui, m, r.x + r.w - 14.0, r.y + r.h / 2.0);
         let room = r.w - 84.0 - 92.0;
         let name = ui.fit(l.t(&m.name), Weight::Semi, 16.0, room);
-        ui.text(&name, Weight::Semi, 16.0, r.x + 84.0, r.y + 31.0, Color::TEXT);
-        let about = ui.fit(&self.about(l, m), Weight::Regular, 13.5, room);
-        ui.text(&about, Weight::Regular, 13.5, r.x + 84.0, r.y + 53.0, Color::SOFT);
+        let mut about = wrap(ui, &self.about(l, m), 13.5, room);
+        if about.len() > 2 {
+            // the rest stands on its page
+            let rest = about.split_off(1).join(" ");
+            about.push(ui.fit(&rest, Weight::Regular, 13.5, room));
+        }
+        let up = if about.len() > 1 { 8.0 } else { 0.0 };
+        ui.text(&name, Weight::Semi, 16.0, r.x + 84.0, r.y + 31.0 - up, Color::TEXT);
+        for (i, t) in about.iter().enumerate() {
+            ui.text(t, Weight::Regular, 13.5, r.x + 84.0, r.y + 53.0 - up + i as f32 * 18.0, Color::SOFT);
+        }
     }
 
     /// Cards beside and below each other. Returns where the next thing goes.
