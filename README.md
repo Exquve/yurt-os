@@ -22,8 +22,7 @@ The full plan is in [docs/design.md](docs/design.md).
 |---|---|---|
 | Menu | the first button, or the Super key | finds and starts apps, shuts down |
 | Control panel | the right side, or Super+A | Wi-Fi, volume, brightness, night light, silent notifications, battery, power |
-| Day panel | the pill, or Super+N | calendar, past notifications |
-| Music | the pill, while music plays | cover, previous, next, seek, shuffle, repeat, a heart that keeps the song in a playlist |
+| Day panel | the pill, or Super+N | calendar, the song that plays (cover, seek, shuffle, repeat, a heart that keeps it in a playlist), past notifications |
 | Lock screen | the control panel, or Super+L | asks for your password through PAM |
 
 It also contains the apps every desktop needs:

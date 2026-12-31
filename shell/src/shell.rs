@@ -461,7 +461,6 @@ impl Shell {
                 Some(&"menu") => self.toggle_panel(Kind::Menu),
                 Some(&"control") => self.toggle_panel(Kind::Control),
                 Some(&"day") => self.toggle_panel(Kind::Day),
-                Some(&"music") if self.track.is_some() => self.toggle_panel(Kind::Music),
                 _ => {}
             },
             _ => {}
@@ -539,9 +538,6 @@ impl Shell {
                 };
                 // a player that was already paused when we first saw it stays hidden
                 self.track = t.filter(|t| t.playing || self.paused_at.is_some());
-                if self.track.is_none() && self.is_open(Kind::Music) {
-                    self.close_panel();
-                }
             }
         }
     }
@@ -605,7 +601,7 @@ impl Shell {
             self.dirty = true;
         }
         // the player stays as long as it is open
-        if self.is_open(Kind::Music) && self.paused_at.is_some() {
+        if self.is_open(Kind::Day) && self.paused_at.is_some() {
             self.paused_at = Some(now);
         }
         if self.paused_at.is_some_and(|p| now >= p + Duration::from_secs(10)) {
@@ -648,7 +644,6 @@ impl Shell {
             }
         }
         let day = self.is_open(Kind::Day);
-        let player = self.is_open(Kind::Music);
         let view = match (&self.show_until, self.notes.first(), &self.track) {
             (Some(s), ..) => s.0.clone(),
             (_, Some(n), _) => n.0.clone(),
@@ -663,7 +658,7 @@ impl Shell {
             self.dirty = true;
         }
         // the sound wave of a playing song moves calmly, 12 times a second
-        let playing = (player || matches!(self.view, View::Music)) && self.track.as_ref().is_some_and(|t| t.playing) && !self.config.reduced_motion && !day;
+        let playing = (day || self.view == View::Music) && self.track.as_ref().is_some_and(|t| t.playing) && !self.config.reduced_motion;
         if playing || ((self.view == View::MusicOpen || (day && self.track.as_ref().is_some_and(|t| t.playing))) && now > self.last + Duration::from_millis(500)) {
             let next = self.last + Duration::from_millis(if playing { 83 } else { 500 });
             self.dirty |= now >= next;
@@ -1139,8 +1134,7 @@ impl Shell {
                         if note.opens { b.open(note.id) } else { b.closed(note.id, 2) }
                     }
                 } else {
-                    let music = matches!(self.view, View::Music | View::MusicOpen);
-                    self.toggle_panel(if music { Kind::Music } else { Kind::Day });
+                    self.toggle_panel(Kind::Day);
                 }
             }
             _ => {}

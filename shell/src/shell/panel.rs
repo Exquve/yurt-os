@@ -9,13 +9,13 @@ use smithay_client_toolkit::reexports::client::protocol::wl_keyboard;
 pub enum Kind {
     Menu,
     Control,
+    /// Date, the song that plays, past notifications
     Day,
-    Music,
 }
 impl Kind {
-    /// Panels that are the pill itself, grown
+    /// The panel that is the pill itself, grown
     pub fn pill(self) -> bool {
-        matches!(self, Kind::Day | Kind::Music)
+        self == Kind::Day
     }
 }
 
@@ -46,8 +46,6 @@ pub enum Act {
     Repeat,
     Heart,
     Seek,
-    /// From the day panel to the player
-    Player,
 }
 
 pub struct Panel {
@@ -81,7 +79,8 @@ pub struct Panel {
 const MENU_W: f32 = 640.0;
 pub const CONTROL_W: f32 = 400.0;
 const DAY_W: f32 = 560.0;
-const MUSIC_W: f32 = 440.0;
+/// How high the song is between the date and the notifications
+const PLAYER: f32 = 208.0;
 const CELL_H: f32 = 125.0;
 const ROW: f32 = CELL_H + 12.0;
 
@@ -121,12 +120,10 @@ impl Shell {
                     self.light_x.jump(now as f32 / max as f32);
                 }
             }
-            Kind::Music => {
+            Kind::Day => {
                 self.bus.iter_mut().for_each(|b| b.refresh());
                 self.loved = self.track.as_ref().and_then(|t| loved(&t.url));
-            }
-            // everything is in the list now
-            Kind::Day => {
+                // everything is in the list now
                 for (v, _) in std::mem::take(&mut self.notes) {
                     if let (View::Note { note, .. }, Some(b)) = (v, &mut self.bus)
                         && note.id > 0
@@ -187,7 +184,6 @@ impl Shell {
         let kind = self.panel.as_ref().filter(|p| p.ready && !p.closing).map(|p| p.kind)?;
         match kind {
             Kind::Day => Some((DAY_W * s, self.day(None, s, Rect::default()))),
-            Kind::Music => Some((MUSIC_W * s, 226.0 * s)),
             _ => None,
         }
     }
@@ -230,17 +226,13 @@ impl Shell {
         match kind {
             Kind::Menu => self.menu(&mut cv, s, left, top, show),
             Kind::Control => self.control(&mut cv, s, right, top, show),
-            Kind::Day | Kind::Music => {
+            Kind::Day => {
                 cv.glass(pill, (BAR / 2.0 + 12.0 * show) * s, s);
                 cv.clip = pill;
                 cv.alpha = (show * 1.6 - 0.6).max(0.0);
-                let wide = if kind == Kind::Day { DAY_W } else { MUSIC_W } * s;
+                let wide = DAY_W * s;
                 let full = Rect::new(pill.x + (pill.w - wide) / 2.0, pill.y, wide, pill.h);
-                if kind == Kind::Day {
-                    self.day(Some(&mut cv), s, full);
-                } else {
-                    self.player(&mut cv, s, full);
-                }
+                self.day(Some(&mut cv), s, full);
                 // what the pill shows otherwise, on its way out or back in
                 if show < 0.4 {
                     cv.alpha = 1.0;
@@ -628,7 +620,7 @@ impl Shell {
         let mut h = top.max(26.0 + 72.0) + 20.0;
         let music_y = h;
         if music.is_some() {
-            h += 72.0;
+            h += PLAYER + 18.0;
         }
         let list_y = h;
         h += if notes.is_empty() { 34.0 } else { notes.len() as f32 * 58.0 };
@@ -669,26 +661,9 @@ impl Shell {
         }
         if let Some(t) = music {
             let my = y + music_y * s;
-            let song = Rect::new(x - 8.0 * s, my - 6.0 * s, r.w - (44.0 + 100.0) * s, 64.0 * s);
-            if self.hit(song, cv.clip, Act::Player) {
-                cv.round(song, 32.0 * s, Color::PALE.alpha(0.3));
-            }
-            self.cover(cv, 1.0, &t, 52.0 * s, 26.0 * s, x, my);
-            let (tx, w) = (x + 66.0 * s, r.w - (60.0 + 66.0 + 100.0) * s);
-            let title = self.ink.fit(&t.title, Weight::Semi, 17.0 * s, w);
-            let tw = self.ink.text(cv, &title, Weight::Semi, 17.0 * s, tx, my + 17.0 * s, Color::TEXT);
-            let artist = self.ink.fit(&t.artist, Weight::Regular, 15.0 * s, (w - tw - 8.0 * s).max(1.0));
-            if w - tw > 50.0 * s {
-                self.ink.text(cv, &artist, Weight::Regular, 15.0 * s, tx + tw + 8.0 * s, my + 17.0 * s, Color::SOFT);
-            }
-            self.progress(cv, 1.0, &t, s, Rect::new(tx, my + 38.0 * s, w, 3.0 * s));
-            for (i, icon, a, size) in [(1.0, if t.playing { icons::PAUSE } else { icons::PLAY }, Act::PlayPause, 28.0), (0.0, icons::NEXT, Act::Next, 24.0)] {
-                let b = Rect::new(r.x + r.w - (30.0 + 40.0 + i * 46.0) * s, my + 4.0 * s, 44.0 * s, 44.0 * s);
-                if self.hit(b, cv.clip, a) {
-                    cv.round(b, 22.0 * s, Color::PALE.alpha(0.6));
-                }
-                self.ink.solid(cv, icon, size * s, b.x + (22.0 - size / 2.0) * s, b.y + (22.0 - size / 2.0) * s, Color::TEXT);
-            }
+            let card = Rect::new(r.x + 18.0 * s, my, r.w - 36.0 * s, PLAYER * s);
+            cv.round(card, 26.0 * s, Color::PALE.alpha(0.22));
+            self.player(cv, s, card, &t);
         }
         let mut ny = y + list_y * s;
         if notes.is_empty() {
@@ -725,12 +700,11 @@ impl Shell {
     // ---- player ----
 
     /// The song, how far it is, and everything its player can do.
-    fn player(&mut self, cv: &mut Canvas, s: f32, r: Rect) {
-        let Some(t) = self.track.clone() else { return };
-        let (x, y, w) = (r.x + 20.0 * s, r.y + 20.0 * s, r.w - 40.0 * s);
-        self.cover(cv, 1.0, &t, 76.0 * s, 22.0 * s, x, y);
+    fn player(&mut self, cv: &mut Canvas, s: f32, r: Rect, t: &Track) {
+        let (x, y, w) = (r.x + 16.0 * s, r.y + 16.0 * s, r.w - 32.0 * s);
+        self.cover(cv, 1.0, t, 76.0 * s, 22.0 * s, x, y);
         let mid = y + 38.0 * s;
-        self.wave(cv, 1.0, &t, s, x + w - 38.0 * s, mid, 30.0);
+        self.wave(cv, 1.0, t, s, x + w - 38.0 * s, mid, 30.0);
         let mut room = w - (92.0 + 38.0 + 16.0) * s;
         if let Some(on) = self.loved {
             let b = Rect::new(x + w - (38.0 + 12.0 + 44.0) * s, mid - 22.0 * s, 44.0 * s, 44.0 * s);
@@ -991,7 +965,6 @@ impl Shell {
                     self.loved = love(&t.url, !on).or(self.loved);
                 }
             }
-            Act::Player => self.toggle_panel(Kind::Music),
             Act::Volume | Act::Light | Act::Seek => {}
         }
     }
@@ -1039,7 +1012,7 @@ impl Shell {
         self.dirty = true;
         let s = self.scale();
         let Some(p) = &mut self.panel else { return };
-        if p.kind == Kind::Music {
+        if p.kind == Kind::Day {
             match sym {
                 Keysym::space => return self.act(Act::PlayPause),
                 Keysym::Left => return self.act(Act::Previous),
