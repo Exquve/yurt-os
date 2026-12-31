@@ -267,7 +267,7 @@ impl<'a> Canvas<'a> {
         for py in y0..y1 {
             for px in x0..x1 {
                 let s = &img.px[(((py - oy) * img.size + px - ox) * 4) as usize..][..4];
-                let i = ((py * self.w + px) * 4) as usize;
+                let i = ((py * self.row + px) * 4) as usize;
                 let keep = 1.0 - s[3] as f32 / 255.0 * alpha;
                 for (d, v) in self.px[i..i + 4].iter_mut().zip([s[2], s[1], s[0], s[3]]) {
                     *d = (v as f32 * alpha + *d as f32 * keep + 0.5).min(255.0) as u8;
@@ -396,6 +396,19 @@ impl Full {
             return None;
         };
         (f.w > 0 && f.h > 0 && f.px.len() >= f.w * f.h * f.step).then_some(f)
+    }
+
+    /// See-through points show the colour `c`. Only for PNG, whose colours are already multiplied.
+    pub fn on(mut self, c: Color) -> Full {
+        if self.step == 4 {
+            self.px.as_chunks_mut::<4>().0.iter_mut().for_each(|p| {
+                let rest = 255 - p[3] as u16;
+                for (v, c) in p.iter_mut().zip([c.0, c.1, c.2]) {
+                    *v = (*v as u16 + c as u16 * rest / 255).min(255) as u8;
+                }
+            });
+        }
+        self
     }
 
     /// See-through points become darker, as on a black ground.

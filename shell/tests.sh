@@ -32,7 +32,8 @@ key lost -s 200; sleep 4.5; kill -9 $F; "$1" text "$T/B/t.txt" 2>>"$T/shell.log"
 quiet(){ local a b; a=$(awk '{print $14+$15}' /proc/$F/stat); sleep 2; b=$(awk '{print $14+$15}' /proc/$F/stat); echo $((b - a)); }
 check "$(awk '/VmRSS/{print $2}' /proc/$F/status)" -lt 25600 "text: under 25 MB"; check "$(quiet)" -le 1 "text: does nothing while nothing changes"; kill $F
 "$1" view "$(dirname "$0")/../measure/overlay/usr/share/yurt/wallpaper.png" 2>>"$T/shell.log" & F=$!; sleep 2; shot view; key -k plus; check "$(quiet)" -le 1 "viewer: does nothing while nothing changes"; kill $F
-"$1" store 2>>"$T/shell.log" & F=$!; sleep 1.5; shot store; kill -0 $F; check $? = 0 "get apps opens"; kill $F
+"$1" store 2>>"$T/shell.log" & F=$!; sleep 2.5; shot store; kill -0 $F; check $? = 0 "get apps opens"
+key k -s 200 rita -s 400; rm -f "${XDG_CACHE_HOME:-$HOME/.cache}"/yurt/store/*org.kde.krita_locale*; point 380 148; wlrctl pointer click left; sleep 3; shot page; ls "${XDG_CACHE_HOME:-$HOME/.cache}"/yurt/store/*org.kde.krita_locale* >/dev/null 2>&1; check $? = 0 "get apps: a click fetches the page of the app"; key -k Right -s 100 -k Escape; kill -0 $F; check $? = 0 "get apps: the page of an app opens and closes"; check "$(quiet)" -le 1 "get apps: does nothing while nothing changes"; check "$(awk '/VmRSS/{print $2}' /proc/$F/status)" -lt 40000 "get apps: under 40 MB"; kill $F
 "$1" tasks 2>>"$T/shell.log" & F=$!; sleep 2; shot tasks; kill -0 $F; check $? = 0 "tasks opens"; kill $F
 "$1" settings 2>>"$T/shell.log" & F=$!; sleep 1.5; shot settings; kill -0 $F; check $? = 0 "settings opens"; kill $F; sleep .3
 "$1" lock & K=$!; sleep 1; shot lock; key wrong -s 200 -k Return; sleep 2.5; kill -0 $K; check $? = 0 "a wrong password keeps the screen locked"

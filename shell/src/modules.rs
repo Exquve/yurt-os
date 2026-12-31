@@ -20,6 +20,9 @@ pub struct Module {
     pub here: bool,
     /// Apps only: its name on Flathub, when it comes from there
     pub flathub: Option<String>,
+    /// Apps only: where Flathub keeps its logo and pictures, and what starts it
+    pub looks: Option<String>,
+    pub opens: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -44,6 +47,8 @@ fn parse(id: &str, text: &str, here: bool) -> Option<Module> {
         disk: p.get("disk").and_then(|d| d.parse().ok()).unwrap_or(0),
         here,
         flathub: p.get("flathub").map(|s| s.to_string()),
+        looks: p.get("looks").or(p.get("flathub")).map(|s| s.to_string()),
+        opens: p.get("opens").or(p.get("flathub")).map(|s| s.to_string()),
     })
 }
 

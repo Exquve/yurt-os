@@ -60,7 +60,7 @@ Debian's packages come signed from Debian, Chrome's from Google. Our own program
 
 ### Get apps
 
-A short list of well-known programs (Firefox, Chrome, LibreOffice, VLC, GIMP, Steam and others) to add and remove with one click. They come from Debian, Chrome from Google. Searching there also finds the apps of [Flathub](https://flathub.org), such as Discord and Spotify; a tick marks those from their verified maker. Flatpak itself is only installed with the first of them, and they update once a day. Any other Debian program can be added in the terminal with `sudo apt install`. A program is a short file in `measure/overlay/usr/share/yurt/apps`.
+Well-known programs (Firefox, Chrome, LibreOffice, VLC, GIMP, Steam and others) as cards with their logos, by kind. A click opens the page of an app: pictures, a description, its maker, where it comes from and how much disk it needs. Most come from Debian, Chrome from Google. The search also finds the apps of [Flathub](https://flathub.org), such as Discord and Spotify; the page says whether Flathub has checked the maker. Logos, pictures and descriptions are fetched from Flathub when the window is open and kept for a month; without internet the list still works. Flatpak itself is only installed with the first of them, and they update once a day. Any other Debian program can be added in the terminal with `sudo apt install`. A program is a short file in `measure/overlay/usr/share/yurt/apps`.
 
 ### Modules
 

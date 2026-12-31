@@ -73,10 +73,10 @@ G
   check "the partition table is in order" "$(sfdisk -V "$T/disk.img" > "$T/table.log" 2>&1; echo $?)" 0
   # first start: Yurt OS by itself after a few seconds; second: Windows from the menu
   "${Q[@]}" -serial file:"$T/yurt.txt" -monitor unix:"$T/a.mon",server,nowait & P=$!
-  local typed=${LOCK:+no}
+  local again=0 # the start menu's own words look like the question: the password is typed again while it stands there
   for ((i=0;i<120;i++)); do
     kill -0 $P 2>/dev/null || break; [ $i != 5 ] || mon "$T/a.mon" "screendump $T/menu.ppm"; sleep 1.5
-    if [ "$typed" = no ]; then mon "$T/a.mon" "screendump $T/ask.ppm"; if asks "$T/ask.ppm"; then sleep 2; for c in a b c ret; do mon "$T/a.mon" "sendkey $c"; done; typed=yes; fi; fi
+    if [ -n "${LOCK:-}" ] && [ $i -ge $again ]; then mon "$T/a.mon" "screendump $T/ask.ppm"; if asks "$T/ask.ppm"; then sleep 2; for c in a b c ret; do mon "$T/a.mon" "sendkey $c"; done; again=$((i + 14)); fi; fi
   done; kill $P 2>/dev/null
   check "Yurt OS starts by itself" "$(is "$T/yurt.txt" start)" "/@ /@home $([ -n "${LOCK:-}" ] && echo 0 || echo 1) 0"
   "${Q[@]}" -serial file:"$T/win.txt" -monitor unix:"$T/b.mon",server,nowait & P=$!

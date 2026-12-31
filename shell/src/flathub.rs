@@ -73,6 +73,178 @@ fn read(v: &JsonValue) -> Vec<Found> {
     all
 }
 
+/// What the page of an app shows.
+#[derive(Default, PartialEq, Debug)]
+pub struct Page {
+    pub maker: String,
+    pub version: String,
+    /// Its code is open to everyone
+    pub free: bool,
+    /// Paragraphs; true for a point of a list
+    pub about: Vec<(bool, String)>,
+    /// Each picture in several sizes: width, height, address
+    pub shots: Vec<Vec<(u32, u32, String)>>,
+}
+
+const LOOKS: &str = "https://dl.flathub.org/";
+const FACTS: &str = "https://flathub.org/api/v2/";
+
+/// Where a copy of something from Flathub is kept.
+fn copy(url: &str) -> Option<PathBuf> {
+    let rest = url.strip_prefix(LOOKS).or(url.strip_prefix(FACTS))?;
+    let name: String = rest.chars().map(|c| if c.is_ascii_alphanumeric() || "._-@".contains(c) { c } else { '_' }).collect();
+    let name = &name[name.len().saturating_sub(200)..];
+    let home = std::env::var("HOME").ok()?;
+    Some(PathBuf::from(std::env::var("XDG_CACHE_HOME").unwrap_or(format!("{home}/.cache"))).join("yurt/store").join(format!("_{name}")))
+}
+
+fn young(p: &Path, days: u64) -> bool {
+    std::fs::metadata(p).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e.as_secs() < days * 86400))
+}
+
+/// Fetches what is missing or older than `days`, side by side. Old copies stay when Flathub cannot be reached.
+fn fetch(urls: &[String], days: u64) {
+    let want: Vec<(&String, PathBuf)> = urls.iter().filter_map(|u| Some((u, copy(u)?))).filter(|(_, p)| !young(p, days)).collect();
+    let Some(dir) = want.first().and_then(|w| w.1.parent()) else { return };
+    let _ = std::fs::create_dir_all(dir);
+    let mine = std::process::id();
+    let part = |p: &Path| p.with_file_name(format!("{}.{mine}.part", p.file_name().unwrap_or_default().to_string_lossy()));
+    let mut c = Command::new("curl");
+    c.args(["-sfZg", "--parallel-max", "6", "--proto", "=https", "--remove-on-error"]);
+    for (i, (u, p)) in want.iter().enumerate() {
+        if i > 0 {
+            c.arg("--next").args(["-sfg", "--proto", "=https", "--remove-on-error"]);
+        }
+        c.args(["-m", "25", "--max-filesize", "12000000", "-o"]).arg(part(p)).arg(u);
+    }
+    let _ = c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    for (_, p) in &want {
+        let _ = std::fs::rename(part(p), p);
+    }
+}
+
+/// Copies nobody looked at for a month go.
+pub fn tidy() {
+    let Some(dir) = copy(LOOKS).and_then(|p| p.parent().map(Path::to_path_buf)) else { return };
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| !young(&e.path(), 30)) {
+        let _ = std::fs::remove_file(e.path());
+    }
+}
+
+fn icon_url(id: &str) -> Option<String> {
+    valid(id).then(|| format!("{LOOKS}media/icons/128x128/{id}.png"))
+}
+pub fn icons(ids: &[String]) {
+    fetch(&ids.iter().filter_map(|i| icon_url(i)).collect::<Vec<_>>(), 21);
+}
+pub fn icon(id: &str) -> Option<Vec<u8>> {
+    std::fs::read(copy(&icon_url(id)?)?).ok()
+}
+
+fn facts(path: &str, days: u64) -> Option<JsonValue> {
+    let url = format!("{FACTS}{path}");
+    fetch(std::slice::from_ref(&url), days);
+    let file = copy(&url)?;
+    std::fs::metadata(&file).ok().filter(|m| m.len() < 8_000_000)?;
+    std::fs::read_to_string(file).ok()?.parse().ok()
+}
+
+/// What most people installed last month.
+pub fn popular() -> Option<Vec<Found>> {
+    Some(read(&facts("collection/popular?page=1&per_page=30", 1)?))
+}
+
+pub fn page(id: &str, lang: &str) -> Option<Page> {
+    let lang = lang.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_').then_some(lang)?;
+    Some(read_page(&facts(&format!("appstream/{}?locale={lang}", Some(id).filter(|i| valid(i))?), 3)?))
+}
+
+fn read_page(v: &JsonValue) -> Page {
+    type Map = std::collections::HashMap<String, JsonValue>;
+    let Some(m) = v.get::<Map>() else { return Page::default() };
+    let list = |v: Option<&JsonValue>| v.and_then(|v| v.get::<Vec<JsonValue>>()).cloned().unwrap_or_default();
+    let shots = list(m.get("screenshots")).iter().take(8).filter_map(|s| {
+        let sizes: Vec<_> = list(s.get::<Map>()?.get("sizes")).iter().filter_map(|z| {
+            let (w, h, src) = (text(z, "width")?.parse().ok()?, text(z, "height")?.parse().ok()?, z.get::<Map>()?.get("src")?.get::<String>()?.clone());
+            (src.starts_with(LOOKS) && (1..10_000).contains(&w) && (1..10_000).contains(&h)).then_some((w, h, src))
+        }).collect();
+        (!sizes.is_empty()).then_some(sizes)
+    }).collect();
+    Page {
+        maker: text(v, "developer_name").unwrap_or_default(),
+        version: list(m.get("releases")).first().and_then(|r| text(r, "version")).unwrap_or_default(),
+        free: m.get("is_free_license").and_then(|f| f.get::<bool>().copied()).unwrap_or(false),
+        about: m.get("description").and_then(|d| d.get::<String>()).map(|d| plain(d)).unwrap_or_default(),
+        shots,
+    }
+}
+
+/// Paragraphs and list points of a description, without its marks.
+fn plain(html: &str) -> Vec<(bool, String)> {
+    let (mut out, mut cur, mut point) = (vec![], String::new(), false);
+    let mut end = |cur: &mut String, point: bool| {
+        let t = cur.split_whitespace().collect::<Vec<_>>().join(" ");
+        cur.clear();
+        if !t.is_empty() && out.len() < 60 {
+            out.push((point, t));
+        }
+    };
+    let mut rest: String = html.chars().take(12_000).collect();
+    while let Some(i) = rest.find(['<', '&']) {
+        cur.push_str(&rest[..i]);
+        let tail = rest[i..].to_string();
+        let close = tail.find(if tail.starts_with('<') { '>' } else { ';' });
+        let Some(n) = close.filter(|n| tail.starts_with('<') || *n < 9) else {
+            cur.push_str(&tail[..1]);
+            rest = tail[1..].into();
+            continue;
+        };
+        let word = &tail[1..n];
+        if tail.starts_with('<') {
+            let name = word.trim_start_matches('/').split([' ', '/']).next().unwrap_or_default();
+            if ["p", "ul", "ol", "li", "br"].contains(&name) {
+                end(&mut cur, point);
+                point = word == "li" || word.starts_with("li ");
+            }
+        } else {
+            cur.push(match word {
+                "amp" => '&',
+                "lt" => '<',
+                "gt" => '>',
+                "quot" => '"',
+                "apos" => '\'',
+                "nbsp" => ' ',
+                w => w.strip_prefix('#').and_then(|w| w.strip_prefix('x').map_or(w.parse().ok(), |h| u32::from_str_radix(h, 16).ok())).and_then(char::from_u32).filter(|c| !c.is_control()).unwrap_or(' '),
+            });
+        }
+        rest = tail[n + 1..].into();
+    }
+    cur.push_str(&rest);
+    end(&mut cur, point);
+    out
+}
+
+/// A picture of the page, fetched and made to fill or fit the size. See-through parts show `ground`.
+pub fn shot(sizes: &[(u32, u32, String)], (w, h): (i32, i32), fill: bool, ground: crate::draw::Color) -> Option<crate::draw::Photo> {
+    let need = |s: &(u32, u32, String)| {
+        let (kw, kh) = (w as f32 / s.0 as f32, h as f32 / s.1 as f32);
+        if fill { kw.max(kh) } else { kw.min(kh) }
+    };
+    // the smallest that need not grow by much, or the largest there is
+    let best = sizes.iter().filter(|s| need(s) <= 1.15).min_by_key(|s| s.0 * s.1).or(sizes.iter().max_by_key(|s| s.0 * s.1))?;
+    fetch(std::slice::from_ref(&best.2), 30);
+    let full = crate::draw::Full::load(&copy(&best.2)?)?.on(ground);
+    let (fw, fh) = full.size();
+    let k = (w as f32 / fw as f32, h as f32 / fh as f32);
+    if fill {
+        let k = k.0.max(k.1);
+        let (pw, ph) = (w as f32 / k / fw as f32, h as f32 / k / fh as f32);
+        return Some(full.part([(1.0 - pw) / 2.0, 0.0, pw, ph], w, h));
+    }
+    let k = k.0.min(k.1);
+    Some(full.part([0.0, 0.0, 1.0, 1.0], ((fw as f32 * k) as i32).max(1), ((fh as f32 * k) as i32).max(1)))
+}
+
 /// MB on the disk, with the shared parts that are still missing.
 pub fn size(id: &str) -> Option<u32> {
     let v = curl(&[&format!("https://flathub.org/api/v2/summary/{}", Some(id).filter(|i| valid(i))?)])?;
@@ -168,6 +340,24 @@ mod tests {
             {"name":"Bad","app_id":"--user"},{"name":"Add-on","app_id":"a.b.c","type":"addon"},{"name":3}]}"#;
         assert_eq!(read(&t.parse().unwrap()), [Found { id: "com.spotify.Client".into(), name: "Spotify".into(), about: "Music online".into(), checked: false }]);
         assert!(read(&"[]".parse().unwrap()).is_empty());
+    }
+    #[test]
+    fn descriptions() {
+        let t = "<p>Fast &amp; <em>small</em>\n  app</p><ul><li>one</li><li>it&#39;s &#x15f;</li></ul>a < b & c";
+        let want = [(false, "Fast & small app"), (true, "one"), (true, "it's ş"), (false, "a < b & c")];
+        assert_eq!(plain(t), want.map(|(p, t)| (p, t.to_string())));
+        assert!(plain("").is_empty() && plain("<p").len() == 1 && plain("x&ş;").len() == 1);
+    }
+    #[test]
+    fn pages() {
+        let t = r#"{"developer_name":"Me","is_free_license":true,"releases":[{"version":"1.2"}],"description":"<p>x</p>","screenshots":[
+            {"sizes":[{"width":"224","height":"100","src":"https://dl.flathub.org/a.png"},{"width":"9","height":"9","src":"https://elsewhere.org/a.png"}]},{"sizes":[]},3]}"#;
+        let p = read_page(&t.parse().unwrap());
+        assert_eq!((p.maker.as_str(), p.version.as_str(), p.free, p.shots), ("Me", "1.2", true, vec![vec![(224, 100, "https://dl.flathub.org/a.png".to_string())]]));
+        assert_eq!(read_page(&"[]".parse().unwrap()), Page::default());
+        assert!(copy("https://elsewhere.org/x").is_none());
+        let c = copy("https://dl.flathub.org/../../x/y").unwrap();
+        assert_eq!(c.file_name().unwrap(), "_.._.._x_y");
     }
     /// Needs flatpak and the internet: HOME=FOLDER cargo test -- --ignored flathub
     #[test]
