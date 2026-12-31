@@ -798,7 +798,10 @@ impl App for Settings {
                     });
                 }
             }
-            Act::Language(code) => self.set("language", &code),
+            Act::Language(code) => {
+                self.set("language", &code);
+                cx.speak = Some(code);
+            }
             Act::Zone(z) => {
                 self.zone = z.clone();
                 self.beside(cx, move || {

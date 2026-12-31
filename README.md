@@ -22,14 +22,15 @@ The full plan is in [docs/design.md](docs/design.md).
 |---|---|---|
 | Menu | the first button, or the Super key | finds and starts apps, shuts down |
 | Control panel | the right side, or Super+A | Wi-Fi, volume, brightness, night light, silent notifications, battery, power |
-| Day panel | the pill, or Super+N | calendar, music, past notifications |
+| Day panel | the pill, or Super+N | calendar, past notifications |
+| Music | the pill, while music plays | cover, previous, next, seek, shuffle, repeat, a heart that keeps the song in a playlist |
 | Lock screen | the control panel, or Super+L | asks for your password through PAM |
 
 It also contains the apps every desktop needs:
 
 | App | Shortcut | What it does |
 |---|---|---|
-| Files | Super+E | folders, picture previews, copy, move, rename, search, trash, USB drives, ZIP and other archives |
+| Files | Super+E | folders as large or small pictures or as a list, copy, move, rename, search, trash, USB drives, ZIP and other archives |
 | Viewer | open a file | photos and PDF: zoom, turn, slide show, print. No search, copying text or forms in PDF yet |
 | Text | open a file | notes and program files, with undo and search; unsaved text survives a crash |
 | Settings | Super+I | wallpaper, bar, motion, text size, screen, sound, internet, notifications, language, time |
@@ -70,6 +71,8 @@ Settings > Modules adds and removes optional parts. A module that is not added i
 |---|---|---|
 | Bluetooth | headphones, controllers, mice and keyboards; adds a page to Settings | 7 MB |
 | Controllers | inside Game mode: battery and a button test for PS4, PS5 and Xbox controllers, and full support in Steam. A controller on a cable also works without it | 1 MB |
+| Phone | an Android phone in a window: see it, use it with mouse and keyboard, copy and paste, over a cable or Wi-Fi ([scrcpy](https://github.com/Genymobile/scrcpy)) | 47 MB |
+| iPhone | inside Phone: shows the screen of an iPhone or iPad over Wi-Fi, to look at only ([UxPlay](https://github.com/FDH2/UxPlay)) | 175 MB |
 | Game mode | while a game fills the only screen, other apps sleep, notifications wait and the processor runs at full speed | 36 MB |
 | NVIDIA graphics | NVIDIA's own driver from their Debian source, for GTX 16, RTX and newer cards; only offered with such a card, needs Secure Boot off | 1500 MB |
 | Printer | finds printers on USB and in the network, prints from every app; adds a page to Settings. The print service only runs while printing | 185 MB |

@@ -82,6 +82,8 @@ pub struct Cx<'a> {
     pub height: f32,
     /// The size of texts from the settings
     pub size: f32,
+    /// A language the window should speak from now on
+    pub speak: Option<String>,
 }
 
 /// Lets a worker thread wake the window.
@@ -155,6 +157,20 @@ impl<A: Clone + PartialEq> Ui<'_, '_, A> {
     }
     pub fn fit(&mut self, t: &str, w: Weight, size: f32, max: f32) -> String {
         self.ink.fit(t, w, size * self.s, max * self.s)
+    }
+    /// Breaks a text into lines.
+    pub fn lines(&mut self, t: &str, size: f32, max: f32) -> Vec<String> {
+        let (mut out, mut line) = (vec![], String::new());
+        for w in t.split_whitespace() {
+            let longer = if line.is_empty() { w.to_string() } else { format!("{line} {w}") };
+            if line.is_empty() || self.width(&longer, Weight::Regular, size) <= max {
+                line = longer;
+            } else {
+                out.push(std::mem::replace(&mut line, w.to_string()));
+            }
+        }
+        out.push(line);
+        out.into_iter().map(|l| self.fit(&l, Weight::Regular, size, max)).collect()
     }
     pub fn icon(&mut self, path: &'static str, size: f32, x: f32, y: f32, c: Color) {
         self.ink.icon(self.cv, path, size * self.s, x * self.s, y * self.s, c)
@@ -535,9 +551,9 @@ impl<A: App> Host<A> {
     fn with(&mut self, f: impl FnOnce(&mut A, &mut Cx)) {
         let (title, at) = (self.app.title(), self.scroll);
         let (scale, height) = (self.scale(), (self.size.1 as i32 * self.factor) as f32);
-        let mut cx = Cx { size: self.text_size, mouse: self.mouse.unwrap_or_default(), scale, height, windows: &self.windows, ctrl: self.ctrl, shift: self.shift, wake: &self.wake, lang: &self.lang, scroll: &mut self.scroll, close: false, copy: None, paste: false, ink: &mut self.ink };
+        let mut cx = Cx { size: self.text_size, mouse: self.mouse.unwrap_or_default(), scale, height, windows: &self.windows, ctrl: self.ctrl, shift: self.shift, wake: &self.wake, lang: &self.lang, scroll: &mut self.scroll, close: false, copy: None, paste: false, speak: None, ink: &mut self.ink };
         f(&mut self.app, &mut cx);
-        let (size, paste) = (cx.size, cx.paste);
+        let (size, paste, speak) = (cx.size, cx.paste, cx.speak.take());
         // the app went somewhere itself
         if *cx.scroll != at {
             self.goal = None;
@@ -546,6 +562,9 @@ impl<A: App> Host<A> {
             self.to_copy = cx.copy;
         }
         self.end |= cx.close;
+        if let Some(code) = &speak {
+            self.lang = Lang::load_apps(code);
+        }
         if paste {
             self.paste();
         }
@@ -557,7 +576,7 @@ impl<A: App> Host<A> {
                 self.size = ((self.size.0 as f32 * k) as u32, (self.size.1 as f32 * k) as u32);
             }
         }
-        if self.app.title() != title {
+        if self.app.title() != title || speak.is_some() {
             self.window.set_title(self.lang.t(self.app.title()));
         }
         self.dirty = true;

@@ -20,6 +20,7 @@ struct Disk {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Step {
+    Language,
     Place,
     Person,
     Disk,
@@ -126,7 +127,7 @@ impl Install {
     pub fn new(wake: &Wake, _: &Lang) -> Self {
         let language = config::Config::load().language;
         let mut s = Install {
-            step: Step::Place, languages: crate::settings::languages(), language, keyboard: config::keyboard(), zones: crate::settings::zones(), zone: String::new(), texts: Default::default(), at: 0,
+            step: Step::Language, languages: crate::settings::languages(), language, keyboard: config::keyboard(), zones: crate::settings::zones(), zone: String::new(), texts: Default::default(), at: 0,
             disks: None, disk: None, erase: false, keep: None, show: false, lock: false, why: String::new(), news: channel(),
         };
         if s.language == "tr" {
@@ -159,6 +160,7 @@ impl Install {
     /// May the next page open?
     fn ready(&self) -> bool {
         match self.step {
+            Step::Language => true,
             Step::Place => !self.zone.is_empty(),
             Step::Person => !self.texts[1].trim().is_empty() && !self.texts[2].is_empty() && self.texts[2] == self.texts[3] && host(&self.texts[4]),
             Step::Disk => self.chosen().is_some(),
@@ -221,10 +223,22 @@ fn field(ui: &mut Ui<Act>, r: Rect, label: &str, text: &str, used: bool, n: usiz
     }
 }
 
+/// Our sign: a round tent, `size` wide. The two halves of its door go apart from closed (0) to open (1) and show the light inside.
+fn tent(ui: &mut Ui<Act>, size: f32, x: f32, y: f32, open: f32) {
+    let k = size / 24.0;
+    // the outside stays where it is, the halves get narrower
+    let door = 2.6 + 5.4 * open;
+    ui.round(Rect::new(x + (12.0 - door / 2.0) * k, y + 0.8 * k, door * k, 19.0 * k), 1.6 * k, Color(255, 196, 140, 1.0));
+    let side = 1.3 * (1.0 - open);
+    for (path, at) in [(icons::TENT_LEFT, side), (icons::TENT_RIGHT, -side)] {
+        ui.ink.solid(ui.cv, path, size * ui.s, (x + at * k) * ui.s, y * ui.s, Color(243, 240, 233, 1.0));
+    }
+}
+
 impl App for Install {
     type Act = Act;
     const ID: &'static str = "yurt-install";
-    const SIZE: (f32, f32) = (820.0, 620.0);
+    const SIZE: (f32, f32) = (720.0, 640.0);
     fn title(&self) -> &'static str {
         "Install Yurt OS"
     }
@@ -259,30 +273,56 @@ impl App for Install {
     fn draw(&mut self, ui: &mut Ui<Act>) {
         let l = ui.lang;
         let (x, right) = (48.0, ui.w - 48.0);
-        ui.icon(icons::DOWNLOAD, 22.0, 28.0, 25.0, Color::ACCENT);
-        ui.text(l.t("Install Yurt OS"), Weight::Semi, 19.0, 62.0, 36.0, Color::TEXT);
-        if !matches!(self.step, Step::Working(_)) {
-            ui.window_buttons(36.0);
+        let at = match self.step {
+            Step::Language => 0,
+            Step::Place => 1,
+            Step::Person => 2,
+            Step::Disk | Step::Failed => 3,
+            Step::Sure => 4,
+            Step::Working(_) => 5,
+            Step::Done => 6,
+        };
+        // the door of the tent opens a little more on every page
+        tent(ui, 34.0, x, 22.0, at as f32 / 6.0);
+        ui.text("Yurt OS", Weight::Semi, 17.0, x + 46.0, 38.0, Color::TEXT);
+        let mut end = if matches!(self.step, Step::Working(_)) { right } else { ui.window_buttons(38.0) - 12.0 };
+        for i in (0..7).rev() {
+            let w = if i == at { 24.0 } else { 7.0 };
+            end -= w;
+            ui.round(Rect::new(end, 34.5, w, 7.0), 3.5, if i <= at { Color::ACCENT } else { Color::PALE });
+            end -= 7.0;
         }
         let head = |ui: &mut Ui<Act>, t: &str, what: &str| {
-            ui.text(t, Weight::Semi, 26.0, x, 108.0, Color::TEXT);
-            ui.text(what, Weight::Regular, 15.0, x, 140.0, Color::SOFT);
+            ui.text(t, Weight::Semi, 28.0, x, 106.0, Color::TEXT);
+            for (i, t) in ui.lines(what, 15.0, right - x).iter().take(2).enumerate() {
+                ui.text(t, Weight::Regular, 15.0, x, 140.0 + i as f32 * 20.0, Color::SOFT);
+            }
         };
         match self.step {
+            Step::Language => {
+                head(ui, l.t("Choose your language"), l.t("You can change it later in Settings"));
+                for (i, (code, name)) in self.languages.iter().take(5).enumerate() {
+                    let on = *code == self.language;
+                    let r = Rect::new(x, 180.0 + i as f32 * 76.0, right - x, 66.0);
+                    let over = ui.hit(r, Act::Language(code.clone()));
+                    ui.round(r, 22.0, if on { Color::ACCENT } else if over { Color::TEXT.alpha(0.16) } else { CARD });
+                    ui.text(name, Weight::Semi, 17.0, r.x + 22.0, r.y + 22.0, if on { DARK } else { Color::TEXT });
+                    ui.text(l.t(if code == "en" { "Main language" } else { "Language pack" }), Weight::Regular, 14.0, r.x + 22.0, r.y + 46.0, if on { DARK } else { Color::SOFT });
+                    if on {
+                        ui.icon(icons::CHECK, 20.0, right - 44.0, r.y + 23.0, DARK);
+                    }
+                }
+            }
             Step::Place => {
-                head(ui, l.t("Language and place"), l.t("You can change these later in Settings"));
-                let on = self.languages.iter().position(|n| n.0 == self.language).unwrap_or(0);
-                ui.text(l.t("Language"), Weight::Semi, 18.0, x, 196.0, Color::TEXT);
-                let all: Vec<(&str, Act)> = self.languages.iter().map(|(c, n)| (n.as_str(), Act::Language(c.clone()))).collect();
-                ui.choice(&all, on, right, 196.0);
-                ui.text(l.t("Keyboard"), Weight::Semi, 18.0, x, 252.0, Color::TEXT);
+                head(ui, l.t("Keyboard and time zone"), l.t("You can change these later in Settings"));
+                ui.text(l.t("Keyboard"), Weight::Semi, 18.0, x, 204.0, Color::TEXT);
                 let all: Vec<(&str, Act)> = config::KEYBOARDS.iter().map(|k| (k.0, Act::Keyboard(k.1))).collect();
                 let on = config::KEYBOARDS.iter().position(|k| self.keyboard.split(',').next() == Some(k.1)).unwrap_or(0);
-                ui.choice(&all, on, right, 252.0);
-                ui.text(l.t("Time zone"), Weight::Semi, 18.0, x, 308.0, Color::TEXT);
-                ui.field(Rect::new(x, 334.0, right - x, 46.0), Some(icons::SEARCH), &self.texts[0], l.t("Search a city"));
+                ui.choice(&all, on, right, 204.0);
+                ui.text(l.t("Time zone"), Weight::Semi, 18.0, x, 264.0, Color::TEXT);
+                ui.field(Rect::new(x, 290.0, right - x, 46.0), Some(icons::SEARCH), &self.texts[0], l.t("Search a city"));
                 for (i, z) in self.found().into_iter().enumerate() {
-                    let r = Rect::new(x, 390.0 + i as f32 * 46.0, right - x, 42.0);
+                    let r = Rect::new(x, 348.0 + i as f32 * 48.0, right - x, 42.0);
                     let over = ui.hit(r, Act::Zone(z.clone()));
                     ui.round(r, 16.0, if over { Color::TEXT.alpha(0.14) } else { CARD });
                     let (area, city) = z.rsplit_once('/').unwrap_or(("", z));
@@ -328,11 +368,17 @@ impl App for Install {
                         for (i, d) in d.iter().take(4).enumerate() {
                             let r = Rect::new(x, 176.0 + i as f32 * 76.0, right - x, 66.0);
                             let over = ui.hit(r, Act::Disk(i));
-                            ui.round(r, 20.0, if over { Color::TEXT.alpha(0.14) } else { CARD });
-                            let name = ui.fit(if d.model.is_empty() { &d.dev } else { &d.model }, Weight::Semi, 17.0, r.w - 260.0);
-                            ui.text(&name, Weight::Semi, 17.0, r.x + 22.0, r.y + 22.0, Color::TEXT);
+                            if self.disk == Some(i) {
+                                ui.round(Rect::new(r.x - 2.0, r.y - 2.0, r.w + 4.0, r.h + 4.0), 24.0, Color::ACCENT);
+                                ui.round(r, 22.0, Color(37, 50, 52, 1.0));
+                            } else {
+                                ui.round(r, 22.0, if over { Color::TEXT.alpha(0.16) } else { CARD });
+                            }
+                            ui.icon(icons::DISK, 24.0, r.x + 20.0, r.y + 21.0, Color::TEXT);
+                            let name = ui.fit(if d.model.is_empty() { &d.dev } else { &d.model }, Weight::Semi, 17.0, r.w - 240.0);
+                            ui.text(&name, Weight::Semi, 17.0, r.x + 62.0, r.y + 22.0, Color::TEXT);
                             let holds = Self::holds(l, d);
-                            ui.text(&holds, Weight::Regular, 14.0, r.x + 22.0, r.y + 46.0, if d.holds == "empty" { Color::SOFT } else { Color::ACCENT });
+                            ui.text(&holds, Weight::Regular, 14.0, r.x + 62.0, r.y + 46.0, if d.holds == "empty" { Color::SOFT } else { Color::ACCENT });
                             ui.right(&size(d.bytes), Weight::Medium, 16.0, right - 60.0, r.y + 33.0, Color::SOFT);
                             if self.disk == Some(i) {
                                 ui.icon(icons::CHECK, 20.0, right - 44.0, r.y + 23.0, Color::ACCENT);
@@ -341,7 +387,7 @@ impl App for Install {
                     }
                 }
                 if self.disks.is_some() {
-                    ui.button(l.t("Look again"), Rect::new(ui.w / 2.0 - 80.0, ui.h - 66.0, 160.0, 42.0), Act::Again);
+                    ui.button(l.t("Look again"), Rect::new(x + 132.0, ui.h - 66.0, 160.0, 42.0), Act::Again);
                 }
             }
             Step::Sure => {
@@ -352,11 +398,13 @@ impl App for Install {
                     head(ui, l.t("Everything on this disk will be erased"), l.t("This cannot be undone. Copy what you want to keep to another disk first"));
                 }
                 let r = Rect::new(x, 180.0, right - x, 108.0);
-                ui.round(r, 24.0, Color::ACCENT.alpha(0.16));
-                let name = ui.fit(&format!("{}  {}", if d.model.is_empty() { &d.dev } else { &d.model }, size(d.bytes)), Weight::Semi, 21.0, r.w - 56.0);
-                ui.text(&name, Weight::Semi, 21.0, r.x + 28.0, r.y + 38.0, Color::TEXT);
+                let erase = self.keep.is_none();
+                ui.round(r, 22.0, if erase { Color(190, 70, 62, 0.42) } else { Color::ACCENT.alpha(0.16) });
+                ui.icon(if erase { icons::WARNING } else { icons::DISK }, 26.0, r.x + 24.0, r.y + 41.0, if erase { Color(255, 190, 180, 1.0) } else { Color::ACCENT });
+                let name = ui.fit(&format!("{}  {}", if d.model.is_empty() { &d.dev } else { &d.model }, size(d.bytes)), Weight::Semi, 21.0, r.w - 100.0);
+                ui.text(&name, Weight::Semi, 21.0, r.x + 70.0, r.y + 38.0, Color::TEXT);
                 let holds = Self::holds(l, &d);
-                ui.text(&holds, Weight::Medium, 16.0, r.x + 28.0, r.y + 72.0, Color::ACCENT);
+                ui.text(&holds, Weight::Medium, 16.0, r.x + 70.0, r.y + 72.0, if erase { Color::TEXT } else { Color::ACCENT });
                 let mut y = 338.0;
                 if let Some((_, most)) = &d.beside {
                     ui.text(l.t("Windows"), Weight::Semi, 18.0, x, y, Color::TEXT);
@@ -371,7 +419,7 @@ impl App for Install {
                         y += 62.0;
                     }
                 } else if d.holds == "windows" {
-                    ui.text(l.t(match d.no.as_str() {
+                    let why = l.t(match d.no.as_str() {
                         "asleep" => "Windows cannot stay: it is not fully shut down. In Windows, hold Shift and click Shut down",
                         "bitlocker" => "Windows cannot stay: its disk is locked with BitLocker. Switch that off in Windows first",
                         "damaged" => "Windows cannot stay: its disk needs a check. Run chkdsk in Windows first",
@@ -379,8 +427,11 @@ impl App for Install {
                         "slots" => "Windows cannot stay: this disk has no free place for another partition",
                         "space" => "Windows cannot stay: it does not have enough free space to give",
                         _ => "Windows cannot stay on this disk",
-                    }), Weight::Medium, 14.0, x, 314.0, Color::SOFT);
-                    y += 16.0;
+                    });
+                    for (i, t) in ui.lines(why, 14.0, right - x).iter().take(2).enumerate() {
+                        ui.text(t, Weight::Regular, 14.0, x, 312.0 + i as f32 * 19.0, Color::SOFT);
+                    }
+                    y += 36.0;
                 }
                 let (t, about) = if self.keep.is_some() { ("Make Windows smaller", "Its files stay. The start menu asks which system to open") } else { ("Erase this disk", "Programs, photos and documents on it are lost") };
                 ui.text(l.t(t), Weight::Semi, 18.0, x, y, Color::TEXT);
@@ -389,15 +440,16 @@ impl App for Install {
             }
             Step::Working(n) => {
                 head(ui, l.t("Installing"), l.t("Do not turn off the computer and leave the USB drive in"));
-                let r = Rect::new(x, 300.0, right - x, 6.0);
+                tent(ui, 150.0, ui.w / 2.0 - 75.0, 214.0, n.min(100) as f32 / 100.0);
+                let r = Rect::new(x, 470.0, right - x, 6.0);
                 ui.round(r, 3.0, Color::PALE);
                 ui.round(Rect { w: r.w * n.min(100) as f32 / 100.0, ..r }, 3.0, Color::TEXT);
                 let t = l.percent(n);
-                ui.centre(&t, Weight::Semi, 34.0, Rect::new(x, 220.0, right - x, 50.0), Color::TEXT);
+                ui.centre(&t, Weight::Semi, 34.0, Rect::new(x, 400.0, right - x, 50.0), Color::TEXT);
             }
             Step::Done => {
                 head(ui, l.t("Yurt OS is installed"), l.t("Restart, and take the USB drive out when the screen goes dark"));
-                ui.icon(icons::CHECK, 96.0, ui.w / 2.0 - 48.0, 230.0, Color::ACCENT);
+                tent(ui, 190.0, ui.w / 2.0 - 95.0, 240.0, 1.0);
             }
             Step::Failed => {
                 head(ui, l.t("Yurt OS could not be installed"), l.t(match self.why.as_str() {
@@ -416,10 +468,14 @@ impl App for Install {
         let (go, back) = (Rect::new(right - 180.0, ui.h - 66.0, 180.0, 42.0), Rect::new(x, ui.h - 66.0, 120.0, 42.0));
         match self.step {
             Step::Working(_) => {}
-            Step::Done => ui.button(l.t("Restart"), go, Act::Restart),
+            Step::Done => {
+                ui.hit(go, Act::Restart);
+                ui.round(go, 21.0, Color::ACCENT);
+                ui.centre(l.t("Restart"), Weight::Semi, 16.0, go, DARK);
+            }
             Step::Failed => ui.button(l.t("Try again"), go, Act::Back),
             _ => {
-                if self.step != Step::Place {
+                if self.step != Step::Language {
                     ui.button(l.t("Back"), back, Act::Back);
                 }
                 let t = l.t(if self.step == Step::Sure && self.keep.is_some() { "Install" } else if self.step == Step::Sure { "Erase and install" } else { "Next" });
@@ -441,6 +497,13 @@ impl App for Install {
                 self.language = c.clone();
                 if config::save("language", &c).is_ok() {
                     crate::window::reload();
+                }
+                cx.speak = Some(c.clone());
+                if c == "tr" && !self.keyboard.starts_with("tr") {
+                    self.act(Act::Keyboard("tr"), cx);
+                }
+                if c == "tr" && self.zone.is_empty() {
+                    self.zone = "Europe/Istanbul".into();
                 }
             }
             Act::Keyboard(k) => {
@@ -464,6 +527,7 @@ impl App for Install {
             Act::Again => self.look(cx.wake),
             Act::Back => {
                 self.step = match self.step {
+                    Step::Place => Step::Language,
                     Step::Person => Step::Place,
                     Step::Disk => Step::Person,
                     Step::Failed => {
@@ -475,6 +539,7 @@ impl App for Install {
                 self.erase = false;
             }
             Act::Next if self.ready() => match self.step {
+                Step::Language => self.step = Step::Place,
                 Step::Place => (self.step, self.at) = (Step::Person, 1),
                 Step::Person => self.step = Step::Disk,
                 Step::Disk => {
@@ -491,6 +556,7 @@ impl App for Install {
 
     fn key(&mut self, k: Keysym, text: &str, ctrl: bool, cx: &mut Cx) {
         let n = match self.step {
+            Step::Language if k == Keysym::Return => return self.act(Act::Next, cx),
             Step::Place => 0,
             Step::Person => self.at,
             _ => return, // the pages about the disk need a click

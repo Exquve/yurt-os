@@ -111,21 +111,6 @@ fn logos_of(all: &[Module]) -> Vec<String> {
     all.iter().filter_map(|m| m.looks.clone()).collect()
 }
 
-/// Breaks a text into lines.
-fn wrap(ui: &mut Ui<Act>, t: &str, size: f32, max: f32) -> Vec<String> {
-    let (mut out, mut line) = (vec![], String::new());
-    for w in t.split_whitespace() {
-        let longer = if line.is_empty() { w.to_string() } else { format!("{line} {w}") };
-        if line.is_empty() || ui.width(&longer, Weight::Regular, size) <= max {
-            line = longer;
-        } else {
-            out.push(std::mem::replace(&mut line, w.to_string()));
-        }
-    }
-    out.push(line);
-    out.into_iter().map(|l| ui.fit(&l, Weight::Regular, size, max)).collect()
-}
-
 impl Store {
     pub fn new(_: &Wake, _: &Lang) -> Self {
         let (all, config) = (all(), Config::load());
@@ -287,7 +272,7 @@ impl Store {
         self.pill(ui, m, r.x + r.w - 14.0, r.y + r.h / 2.0);
         let room = r.w - 84.0 - 92.0;
         let name = ui.fit(l.t(&m.name), Weight::Semi, 16.0, room);
-        let mut about = wrap(ui, &self.about(l, m), 13.5, room);
+        let mut about = ui.lines(&self.about(l, m), 13.5, room);
         if about.len() > 2 {
             // the rest stands on its page
             let rest = about.split_off(1).join(" ");
@@ -554,7 +539,7 @@ impl Store {
             if p.lines.0 != max {
                 let mut v = vec![];
                 for (point, t) in &f.about {
-                    let lines = wrap(ui, t, 15.5, max - if *point { 20.0 } else { 0.0 });
+                    let lines = ui.lines(t, 15.5, max - if *point { 20.0 } else { 0.0 });
                     v.extend(lines.into_iter().enumerate().map(|(i, t)| (*point, if *point && i == 0 { format!("•{t}") } else { t })));
                     v.push((false, String::new()));
                 }
