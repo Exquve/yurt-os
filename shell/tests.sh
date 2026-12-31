@@ -3,7 +3,7 @@
 # Usage: tests.sh [program]. Needs labwc, foot, wlrctl, wtype, libnotify-bin and dbus. Pictures: SHOTS=directory (needs grim).
 [ -n "${INSIDE:-}" ] || { INSIDE=1 exec dbus-run-session "$0" "$(realpath "${1:-$(dirname "$0")/target/release/yurt-shell}")" 2> >(grep -v dbus-daemon >&2); }
 T=$(mktemp -d); H=0; mkdir -m 700 "$T/run"
-export HOME=$T XDG_CONFIG_HOME=$T/.config XDG_RUNTIME_DIR=$T/run WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1
+export LC_ALL=C.UTF-8 HOME=$T XDG_CONFIG_HOME=$T/.config XDG_RUNTIME_DIR=$T/run WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1
 check(){ if [ "$1" "$2" "$3" ]; then echo "ok: $4"; else echo "FAIL: $4 ($1 $2 $3)"; H=1; fi; }
 shot(){ [ -z "${SHOTS:-}" ] || grim "$SHOTS/$1.png"; }
 point(){ wlrctl pointer move -9000 -9000; wlrctl pointer move "$1" "$2"; }
@@ -26,6 +26,13 @@ mkdir -p "$T"/{A,B}; echo one > "$T/A/x.txt"; echo old > "$T/B/x.txt"; "$1" file
 key -k Right -s 100 -M ctrl c -m ctrl -s 100 -k BackSpace -s 200 -k Escape; kill -0 $F; check $? = 0 "files: moves about with the keys"; kill $F
 "$1" files "$T/A" 2>>"$T/shell.log" & F=$!; sleep 1; key -k Right -k F2 -s 100 new -k Return; check "$(ls "$T/A")" = new.txt "files: a new name keeps the ending"
 key -k Delete; check "$(ls "$T/A")$(ls "$T/.local/share/Trash/files")" = new.txt "files: Delete moves to the trash"; kill $F
+printf 'one\r\ntwo\r\n' > "$T/B/t.txt"; "$1" text "$T/B/t.txt" 2>>"$T/shell.log" & F=$!; sleep 1; key -k End -s 100 "ş!" -s 100 -M ctrl s -m ctrl; shot text
+printf 'oneş!\r\ntwo\r\n' | cmp -s - "$T/B/t.txt"; check $? = 0 "text: saves what was typed and keeps the line endings"
+key lost -s 200; sleep 4.5; kill -9 $F; "$1" text "$T/B/t.txt" 2>>"$T/shell.log" & F=$!; sleep 1; key -M ctrl s -m ctrl; check "$(grep -c lost "$T/B/t.txt")" = 1 "text: unsaved words come back after a crash"
+quiet(){ local a b; a=$(awk '{print $14+$15}' /proc/$F/stat); sleep 2; b=$(awk '{print $14+$15}' /proc/$F/stat); echo $((b - a)); }
+check "$(awk '/VmRSS/{print $2}' /proc/$F/status)" -lt 25600 "text: under 25 MB"; check "$(quiet)" -le 1 "text: does nothing while nothing changes"; kill $F
+"$1" view "$(dirname "$0")/../measure/overlay/usr/share/yurt/wallpaper.png" 2>>"$T/shell.log" & F=$!; sleep 2; shot view; key -k plus; check "$(quiet)" -le 1 "viewer: does nothing while nothing changes"; kill $F
+"$1" store 2>>"$T/shell.log" & F=$!; sleep 1.5; shot store; kill -0 $F; check $? = 0 "get apps opens"; kill $F
 "$1" tasks 2>>"$T/shell.log" & F=$!; sleep 2; shot tasks; kill -0 $F; check $? = 0 "tasks opens"; kill $F
 "$1" settings 2>>"$T/shell.log" & F=$!; sleep 1.5; shot settings; kill -0 $F; check $? = 0 "settings opens"; kill $F; sleep .3
 "$1" lock & K=$!; sleep 1; shot lock; key wrong -s 200 -k Return; sleep 2.5; kill -0 $K; check $? = 0 "a wrong password keeps the screen locked"
