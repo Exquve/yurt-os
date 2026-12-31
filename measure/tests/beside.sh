@@ -1,9 +1,15 @@
 #!/bin/bash
 # In QEMU: installs beside a pretend Windows (an NTFS partition with files and a start program that only says hello) on an
 # old BIOS disk and on a UEFI disk, compares Windows' files, then starts both systems. Usage (root): beside.sh image.img [work directory]
+# LOCK=1 locks the disk of Yurt OS with the password.
 set -u
 I=${1:?Usage: beside.sh image.img}; W=${2:-$(mktemp -d)}; B=$(cd "$(dirname "$0")/.." && pwd); mkdir -p "$W"
 mon(){ python3 -c 'import socket,sys,time;s=socket.socket(socket.AF_UNIX);s.connect(sys.argv[1]);time.sleep(.3);s.sendall((sys.argv[2]+"\n").encode());time.sleep(.5)' "$1" "$2" 2>/dev/null; }
+asks(){ python3 -c '
+import sys
+d=open(sys.argv[1],"rb").read().split(b"\n",3);w,h=map(int,d[1].split());p=d[3]
+lit=[y for y in range(h) if max(p[y*w*3:(y+1)*w*3])>90]
+sys.exit(not(lit and 60<lit[0] and lit[-1]-lit[0]<60 and lit[-1]<h/3))' "$1" 2>/dev/null; }
 one(){
   local k=$1 T=$W/$1 H=0 L= P= F=() M U id w; mkdir -p "$T/m"; rm -f "$T"/*.{txt,log,ppm,mon}
   check(){ if [ "$2" = "$3" ]; then echo "ok: $k: $1"; else echo "FAIL: $k: $1 (expected $3, got $2)"; H=1; fi; }
@@ -15,11 +21,12 @@ one(){
   tar -C "$B/overlay" --owner=0 --group=0 --mode=u+w,go-w -c usr/lib/yurt | tar -C "$M" --no-overwrite-dir -x
   C=$M/home/yurt/.config/labwc/autostart; sed -i '/USB system notes/,$d' "$C"; echo 'beside-test >/tmp/test.log 2>&1 &' >> "$C"
   echo '(first-test 2>&1 | logger -t first-test) &' >> "$M/usr/share/yurt/home/.config/labwc/autostart"
+  echo "${LOCK:+yes}" > "$M/srv/lock"
   cat > "$M/usr/local/bin/beside-test" <<'G'
 #!/bin/bash
 O=/yurt/install.txt; say(){ echo "$@" >> $O; sync; }; I="sudo /usr/lib/yurt/yurt-install"
 sleep 3; $I disks > /tmp/disks; line=$(awk -F'\t' '$1=="/dev/vda"' /tmp/disks); say "beside $(cut -f6 <<< "$line")"
-answers(){ printf 'disk = /dev/vda\nidentity = %s\nbeside = %s\nroom = %s\nuser = ada\nname = Test\npassword = abc\nhost = test-pc\nlanguage = tr\nzone = Europe/Istanbul\nkeyboard = us,tr\n' "$(cut -f2 <<< "$line")" "$1" "$2"; }
+answers(){ printf 'disk = /dev/vda\nidentity = %s\nbeside = %s\nroom = %s\nuser = ada\nname = Test\npassword = abc\nhost = test-pc\nlanguage = tr\nzone = Europe/Istanbul\nkeyboard = us,tr\nencrypt = %s\nask = Password\n' "$(cut -f2 <<< "$line")" "$1" "$2" "$(cat /srv/lock)"; }
 p=$(cut -f6 <<< "$line" | cut -d' ' -f1)
 r=; for t in "/dev/vda9 25" "$p 999" "$p 5" "$p x"; do answers ${t% *} ${t#* } | $I 2>/dev/null; r="$r$? $(cut -d' ' -f2 /run/yurt/install),"; done; say "refused $r"
 answers "$p" 25 | $I; say "installed $? $(cat /run/yurt/install)"; sudo cp /run/yurt/install.log /yurt/; say "$(sudo sfdisk -d /dev/vda | grep ^/dev)"; sudo poweroff
@@ -66,8 +73,12 @@ G
   check "the partition table is in order" "$(sfdisk -V "$T/disk.img" > "$T/table.log" 2>&1; echo $?)" 0
   # first start: Yurt OS by itself after a few seconds; second: Windows from the menu
   "${Q[@]}" -serial file:"$T/yurt.txt" -monitor unix:"$T/a.mon",server,nowait & P=$!
-  for ((i=0;i<120;i++)); do kill -0 $P 2>/dev/null || break; [ $i != 5 ] || mon "$T/a.mon" "screendump $T/menu.ppm"; sleep 1.5; done; kill $P 2>/dev/null
-  check "Yurt OS starts by itself" "$(is "$T/yurt.txt" start)" "/@ /@home 1 0"
+  local typed=${LOCK:+no}
+  for ((i=0;i<120;i++)); do
+    kill -0 $P 2>/dev/null || break; [ $i != 5 ] || mon "$T/a.mon" "screendump $T/menu.ppm"; sleep 1.5
+    if [ "$typed" = no ]; then mon "$T/a.mon" "screendump $T/ask.ppm"; if asks "$T/ask.ppm"; then sleep 2; for c in a b c ret; do mon "$T/a.mon" "sendkey $c"; done; typed=yes; fi; fi
+  done; kill $P 2>/dev/null
+  check "Yurt OS starts by itself" "$(is "$T/yurt.txt" start)" "/@ /@home $([ -n "${LOCK:-}" ] && echo 0 || echo 1) 0"
   "${Q[@]}" -serial file:"$T/win.txt" -monitor unix:"$T/b.mon",server,nowait & P=$!
   # any key stops the clock of the menu, and the last entry stays the last one however often "down" is pressed
   for ((i=0;i<20;i++)); do mon "$T/b.mon" "sendkey down"; done; mon "$T/b.mon" "screendump $T/last.ppm"

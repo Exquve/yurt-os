@@ -141,7 +141,7 @@ sudo measure/tests/boot.sh out/yurt-os.img bios       # boots in QEMU; also: uef
 sudo measure/tests/sleep.sh out/yurt-os.img           # minimised apps sleep, busy ones do not
 sudo measure/tests/modules.sh BUILD/root              # adds and removes every module in a copy of the system
 sudo measure/tests/install.sh out/yurt-os.img         # installs to an empty disk, starts it with BIOS and UEFI, goes back after a broken update; LOCK=1 with a locked disk
-sudo measure/tests/beside.sh out/yurt-os.img          # installs beside a pretend Windows and starts both, with BIOS and UEFI
+sudo measure/tests/beside.sh out/yurt-os.img          # installs beside a pretend Windows and starts both, with BIOS and UEFI; also LOCK=1
 sudo measure/tests/packages.sh BUILD/root PROGRAM     # our own packages: updates, and nothing else from our source
 sudo measure/tests/game.sh out/yurt-os.img            # modules without a password, Game mode
 sudo measure/tests/wifi.sh out/yurt-os.img            # joins a virtual access point
