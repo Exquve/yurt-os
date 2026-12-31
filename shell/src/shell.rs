@@ -149,6 +149,9 @@ pub struct Shell {
     /// A slider was moved: brightness or volume, and the new value
     pending: Option<(bool, u32)>,
     next_set: Instant,
+    /// Whether a program that is not ours is open, and when its helpers end after the last one
+    others: bool,
+    end_helpers: Option<Instant>,
 }
 
 pub fn run() -> Result<(), String> {
@@ -234,6 +237,8 @@ pub fn run() -> Result<(), String> {
         clip: None,
         pending: None,
         next_set: now,
+        others: false,
+        end_helpers: None,
     };
     s.quiet = s.config.quiet;
     crate::modules::full_speed(false);
@@ -395,6 +400,14 @@ impl Shell {
             i.show.to(1.0);
         }
         self.look_for_game();
+        let others = self.windows.iter().any(|w| !w.app.is_empty() && !w.app.starts_with("yurt-"));
+        if others {
+            self.end_helpers = None;
+        } else if self.others {
+            // a program may only be starting again
+            self.end_helpers = Some(Instant::now() + Duration::from_secs(8));
+        }
+        self.others = others;
         let hidden = self.hidden();
         self.sleep.wake_others(&hidden);
         self.dirty = true;
@@ -633,6 +646,14 @@ impl Shell {
         if let Some(t) = self.panel_time(now) {
             wake = wake.min(t);
         }
+        if let Some(t) = self.end_helpers {
+            if now >= t {
+                self.end_helpers = None;
+                sleep::end_helpers();
+            } else {
+                wake = wake.min(t);
+            }
+        }
         if let Some((light, n)) = self.pending {
             // a slider moves faster than the sound system answers
             if now >= self.next_set {
@@ -670,7 +691,7 @@ impl Shell {
         }
         if self.waiting_frame {
             // the window manager says when to go on; when the bar is hidden it says nothing
-            let other = [self.held.as_ref().map(|h| h.2), self.pending.map(|_| self.next_set)].into_iter().flatten().min();
+            let other = [self.held.as_ref().map(|h| h.2), self.pending.map(|_| self.next_set), self.end_helpers].into_iter().flatten().min();
             return other.map_or(self.next_status, |o| o.min(self.next_status)).saturating_duration_since(now);
         }
         wake.saturating_duration_since(now)

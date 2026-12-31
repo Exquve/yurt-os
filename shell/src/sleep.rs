@@ -105,6 +105,19 @@ pub fn wake_all() {
     set(&groups(&base(), "app-"), false);
 }
 
+/// Ends the helpers that only other people's programs use (file choosers, screen sharing, sound for older programs, reading aloud),
+/// once the last of those programs is closed. They start by themselves when one asks again.
+pub fn end_helpers() {
+    // one may go on without a window
+    if !base().is_dir() || groups(&base(), "app-").iter().any(|g| !g.file_name().unwrap_or_default().to_string_lossy().starts_with("app-yurt-yurt")) {
+        return;
+    }
+    const HELPERS: [&str; 6] = ["xdg-desktop-portal", "xdg-desktop-portal-wlr", "xdg-document-portal", "xdg-permission-store", "at-spi-dbus-bus", "pipewire-pulse"];
+    let mut cmd = ["systemctl", "--user", "--quiet", "--no-block", "stop"].map(String::from).to_vec();
+    cmd.extend(HELPERS.map(|h| format!("{h}.service")));
+    apps::start(&cmd);
+}
+
 /// Starts an app in its own scope, or plainly where systemd does not manage this session.
 pub fn start(app: &App, file: Option<String>) {
     // a sleeping copy of it could not answer the new one
