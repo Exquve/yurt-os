@@ -70,8 +70,9 @@ These figures come from a virtual machine, without a graphics driver. The first 
 - A module that is not installed does not exist: no disk space, no memory, nothing in the background. Turning it on downloads it, removing it deletes its files.
 - A module can contain modules, at most two levels deep: Game mode > Controller.
 - Settings > Modules shows the disk and memory needs before installation.
-- **Always included:** bar and pill, menu, control panel, lock screen, Settings, Tasks, Files, audio, network, updates.
-- **Modules:** Game mode, Bluetooth, screenshots. Later: TV mode and modules by others.
+- **Always included:** bar and pill, menu, control panel, lock screen, Settings, Tasks, Files, viewer, text, video, archives, audio, network, updates.
+- **Our own or gone at once:** what opens a file is our own program, or a small tool that runs only while it works. Closed, they use nothing.
+- **Modules:** Game mode, Bluetooth, printer, screenshots. Later: TV mode and modules by others.
 
 ## 9. Game mode (module, not installed by default)
 Starts when a game goes full screen, or by hand. A game is a program whose menu entry says so, or one from Steam. The bar is hidden, other apps sleep (with one screen only, so a chat on a second screen goes on), notifications wait, power switches to "Performance", updates wait. Everything returns when the game closes.
@@ -95,6 +96,7 @@ Starts when a game goes full screen, or by hand. A game is a program whose menu 
 ## 11. Installation, language, updates
 - Boots from USB to try, and installs if wanted. A clear warning appears before a disk is erased.
 - **Disk:** Btrfs with the subvolumes `@` (system, with its kernels) and `@home`. The start menu lives on the EFI partition, also on BIOS computers, because it has to count failed starts there.
+- **Locked disk (a choice, off by default):** LUKS2 on the root partition with the person's password. The start menu cannot read it, so `yurt-kernel` keeps copies of the current and the previous kernel on the EFI partition, and swap is a file inside the lock. After such a start the desktop does not ask for the password again.
 - **Going back:** before an update `@` is kept as `@old`. After it, three starts may fail to reach the desktop; then `@old` starts and becomes `@`.
 - **English is the default language everywhere.** Other languages are language packs chosen during installation. Turkish comes first. At most two languages are active at once.
 - Chrome is not distributed. A button downloads it from Google.
@@ -107,7 +109,7 @@ Starts when a game goes full screen, or by hand. A game is a program whose menu 
 4. Tasks, Settings, Files (done; tested on the 2011 laptop)
 5. Suspending apps (done), modules and Game mode (written; full speed to be tested on a real PC), NVIDIA (written; needs a real card)
 6. Installer, updates, rollback (written, tested on virtual PCs; also beside Windows)
-7. App installer (a first list; opening downloaded packages is missing)
+7. App installer (a first list and Flathub; opening downloaded packages is missing)
 8. Testing and first release
 9. Later: controller module, TV mode, modules by others
 

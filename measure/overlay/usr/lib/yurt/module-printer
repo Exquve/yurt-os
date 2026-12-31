@@ -2,5 +2,7 @@
 # Whoever may administer the computer may also look after its printers (on http://localhost:631, from the next sign-in).
 set -eu
 case ${1:-} in
-after) for u in $(getent group sudo | cut -d: -f4 | tr , ' '); do usermod -aG lpadmin "$u"; done;;
+after) for u in $(getent group sudo | cut -d: -f4 | tr , ' '); do usermod -aG lpadmin "$u"; done
+  # the print service starts when something is printed and ends a minute later
+  systemctl -q disable cups.service; systemctl -q enable cups.socket cups.path; [ ! -d /run/systemd/system ] || systemctl restart cups.socket cups.path;;
 esac

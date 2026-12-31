@@ -216,6 +216,14 @@ pub fn icon_png(name: &str) -> Option<Vec<u8>> {
         if let Ok(b) = fs::read(d.join(format!("pixmaps/{name}.png"))) {
             return Some(b);
         }
+        // apps from Flathub: often only a drawing outside, but always a picture inside
+        if let Some(f) = d.to_str().and_then(|d| d.strip_suffix("/exports/share")) {
+            for s in [128, 64] {
+                if let Ok(b) = fs::read(format!("{f}/app/{name}/current/active/files/share/app-info/icons/flatpak/{s}x{s}/{name}.png")) {
+                    return Some(b);
+                }
+            }
+        }
     }
     None
 }

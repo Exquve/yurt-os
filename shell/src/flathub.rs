@@ -169,4 +169,20 @@ mod tests {
         assert_eq!(read(&t.parse().unwrap()), [Found { id: "com.spotify.Client".into(), name: "Spotify".into(), about: "Music online".into(), checked: false }]);
         assert!(read(&"[]".parse().unwrap()).is_empty());
     }
+    /// Needs flatpak and the internet: HOME=FOLDER cargo test -- --ignored flathub
+    #[test]
+    #[ignore]
+    fn comes_and_goes() {
+        let id = "org.gnome.Mahjongg";
+        assert!(search("mahjongg").unwrap().iter().any(|f| f.id == id) && size(id).unwrap() > 1);
+        change(id, false, |_| {});
+        let last = std::cell::Cell::new(0);
+        assert_eq!(change(id, true, |p| { assert!(p >= last.get() && p <= 100, "{p}"); last.set(p) }), State::Done);
+        assert!(last.get() == 100 && here(id) && installed("en").iter().any(|f| f.name == "Mahjongg"), "{:?}", installed("en"));
+        let a = crate::apps::find(id, "en").unwrap();
+        assert!(a.exec.iter().all(|x| !x.starts_with('@')) && crate::apps::icon_png(&a.icon).is_some(), "{a:?}");
+        assert_eq!(change(id, false, |_| {}), State::Done);
+        assert!(!here(id));
+        assert!(matches!(change("com.example.Nothing", true, |_| {}), State::Failed(_)));
+    }
 }

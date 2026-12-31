@@ -25,13 +25,17 @@ The full plan is in [docs/design.md](docs/design.md).
 | Day panel | the pill, or Super+N | calendar, music, past notifications |
 | Lock screen | the control panel, or Super+L | asks for your password through PAM |
 
-It also contains the three apps every desktop needs:
+It also contains the apps every desktop needs:
 
 | App | Shortcut | What it does |
 |---|---|---|
-| Files | Super+E | folders, picture previews, copy, move, rename, search, trash, USB drives |
+| Files | Super+E | folders, picture previews, copy, move, rename, search, trash, USB drives, ZIP and other archives |
+| Viewer | open a file | photos and PDF: zoom, turn, slide show, print. No search, copying text or forms in PDF yet |
+| Text | open a file | notes and program files, with undo and search; unsaved text survives a crash |
 | Settings | Super+I | wallpaper, bar, motion, text size, screen, sound, internet, notifications, language, time |
 | Tasks | Ctrl+Shift+Esc | what each app uses, closes or stops it; Advanced adds graphs, disk and network |
+
+Videos and music open in [mpv](https://mpv.io). When an app wants to show your screen to others, a window asks which screen, or refuses.
 
 An app whose windows are all minimised sleeps after a minute: it uses no CPU, and its memory is compressed when RAM is short. An app that plays sound, uses the network or the disk, works, or holds copied text stays awake. So do terminals. A sleeping app cannot show notifications; choose the apps that must stay awake in Settings > Apps.
 
@@ -46,7 +50,7 @@ What nobody has tried on real hardware yet is listed in [docs/untested.md](docs/
 - The system and your files have separate places on one Btrfs partition, with light compression.
 - The computer starts with the lock screen, and locks before it sleeps.
 - Beside Windows: Windows has to be fully shut down (Shift + Shut down) and its disk not locked with BitLocker. The installer checks this before it changes anything.
-- Not there yet: disk encryption.
+- **Lock the disk too** is a switch beside the password. Everything but the kernels is then encrypted (LUKS2), and the same password is asked before the system starts. Nobody can read the files without it. If you forget it, they are lost.
 
 ### Updates
 
@@ -56,7 +60,7 @@ Debian's packages come signed from Debian, Chrome's from Google. Our own program
 
 ### Get apps
 
-A short list of well-known programs (Firefox, Chrome, LibreOffice, VLC, GIMP, Steam and others) to add and remove with one click. They come from Debian, Chrome from Google. Any other Debian program can be added in the terminal with `sudo apt install`. A program is a short file in `measure/overlay/usr/share/yurt/apps`.
+A short list of well-known programs (Firefox, Chrome, LibreOffice, VLC, GIMP, Steam and others) to add and remove with one click. They come from Debian, Chrome from Google. Searching there also finds the apps of [Flathub](https://flathub.org), such as Discord and Spotify; a tick marks those from their verified maker. Flatpak itself is only installed with the first of them, and they update once a day. Any other Debian program can be added in the terminal with `sudo apt install`. A program is a short file in `measure/overlay/usr/share/yurt/apps`.
 
 ### Modules
 
@@ -68,6 +72,7 @@ Settings > Modules adds and removes optional parts. A module that is not added i
 | Controllers | inside Game mode: battery and a button test for PS4, PS5 and Xbox controllers, and full support in Steam. A controller on a cable also works without it | 1 MB |
 | Game mode | while a game fills the only screen, other apps sleep, notifications wait and the processor runs at full speed | 36 MB |
 | NVIDIA graphics | NVIDIA's own driver from their Debian source, for GTX 16, RTX and newer cards; only offered with such a card, needs Secure Boot off | 1500 MB |
+| Printer | finds printers on USB and in the network, prints from every app; adds a page to Settings. The print service only runs while printing | 185 MB |
 | Screenshots | Print: the whole screen; Shift+Print: a part of it | 1 MB |
 
 A module is a short file in `measure/overlay/usr/share/yurt/modules` that names Debian packages. Removing it takes away what it brought, except packages that something else needs by then.
@@ -135,7 +140,7 @@ measure/tests/menu.sh                                 # desktop start and menu
 sudo measure/tests/boot.sh out/yurt-os.img bios       # boots in QEMU; also: uefi
 sudo measure/tests/sleep.sh out/yurt-os.img           # minimised apps sleep, busy ones do not
 sudo measure/tests/modules.sh BUILD/root              # adds and removes every module in a copy of the system
-sudo measure/tests/install.sh out/yurt-os.img         # installs to an empty disk, starts it with BIOS and UEFI, goes back after a broken update
+sudo measure/tests/install.sh out/yurt-os.img         # installs to an empty disk, starts it with BIOS and UEFI, goes back after a broken update; LOCK=1 with a locked disk
 sudo measure/tests/beside.sh out/yurt-os.img          # installs beside a pretend Windows and starts both, with BIOS and UEFI
 sudo measure/tests/packages.sh BUILD/root PROGRAM     # our own packages: updates, and nothing else from our source
 sudo measure/tests/game.sh out/yurt-os.img            # modules without a password, Game mode

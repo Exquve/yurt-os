@@ -126,7 +126,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         // the screen is locked before the computer sleeps, see yurt-lock
         ["power", "sleep"] => power("suspend"),
         ["power", "restart"] => power("reboot"),
-        _ => Err("Usage: yurt-shell [volume up|down|mute|read|set N] [light up|down|set N] [open menu|control|day] [power off|restart|sleep] [lock] [tasks|settings|install|store|files [folder]|view FILE] [wallpaper] [screenshot [area]] [start APP] [awake]".into()),
+        _ => Err("Usage: yurt-shell [volume up|down|mute|read|set N] [light up|down|set N] [open menu|control|day] [power off|restart|sleep] [lock] [tasks|settings|install|store|files [folder]|view FILE|text [FILE]] [wallpaper] [screenshot [area]] [start APP] [awake]".into()),
     }
 }
 

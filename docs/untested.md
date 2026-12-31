@@ -6,12 +6,16 @@ If you do, please open an issue and tell what happened, whether it worked or not
 | Part | Tested so far | Missing |
 |---|---|---|
 | Installing on a whole disk | Virtual PCs, old BIOS and UEFI with Secure Boot | A real internal disk |
+| Locked disk | Virtual PCs: a wrong and a right password, going back after a broken update | A real disk, other keyboards; the password question comes before Bluetooth and some wireless keyboards |
 | Installing beside Windows | Virtual PCs with a pretend Windows; its files are compared before and after | A real Windows 10 or 11. **Back up first** |
 | Going back after a bad update | Virtual PCs, with an update that breaks the start | A real one |
 | NVIDIA module | The driver is built and installed in a copy of the system | Any NVIDIA card |
 | Bluetooth module | A pretend Bluetooth service: pairing, codes, refusing strangers | Real adapters, headphones, controllers, keyboards |
 | Controllers: PS4, PS5, Xbox | Reading of recorded device lists and button events. The drivers are Linux' own | Every real controller, by cable and Bluetooth |
 | Controllers: PS3, 8BitDo, Switch, steering wheels | Nothing | Everything; the ones Linux knows should work by cable |
+| Printer module | A test page through a Brother driver to a pretend network printer | Every real printer |
+| Flathub apps | Adding and removing one app in a container | Large apps, their updates |
+| Showing the screen to others | The question window | A real video call |
 | Lock before sleep | Nothing | Everything |
 | Game mode | One light game on an old Intel laptop | Heavy games, Steam |
 | Screens above Full HD, several screens | Virtual screens | Real ones |

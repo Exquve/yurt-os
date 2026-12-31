@@ -11,3 +11,5 @@ default("cache-secs", "20")
 default("demuxer-max-bytes", "32MiB")
 default("demuxer-max-back-bytes", "8MiB")
 default("osc", "yes")
+default("border", "no") -- the player shows its own buttons
+default("autofit-larger", "80%x80%")
