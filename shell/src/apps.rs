@@ -194,6 +194,10 @@ pub fn remember(id: &str, stays: bool) {
     }
     let new: Vec<&str> = stays.then_some(id).into_iter().chain(old.iter().map(String::as_str).filter(|o| *o != id)).take(12).collect();
     if let Some(f) = recent_file() {
+        if new.is_empty() {
+            let _ = fs::remove_file(f);
+            return;
+        }
         let _ = f.parent().map(fs::create_dir_all);
         let _ = fs::write(f, new.join("\n") + "\n");
     }
