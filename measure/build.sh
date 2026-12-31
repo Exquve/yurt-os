@@ -9,8 +9,11 @@ cleanup(){ set +e; for m in "$ROOT/proc" "$MNT"/{proc,sys,dev} "$MNT"; do mountp
 trap cleanup EXIT
 mkdir -p "$WORK" "$MNT"
 
-# start again when the package list has changed
-if ! cmp -s "$B/packages.txt" "$ROOT/.ready"; then
+# no manuals and no translations of other programs, but every licence
+DPKG=$'path-exclude=/usr/share/doc/*\npath-include=/usr/share/doc/*/copyright\npath-exclude=/usr/share/man/*\npath-exclude=/usr/share/locale/*'
+# start again when the package list or these rules have changed
+READY=$(cat "$B/packages.txt"; echo "$DPKG")
+if [ "$READY" != "$(cat "$ROOT/.ready" 2>/dev/null)" ]; then
   rm -rf --one-file-system "$ROOT"
   debootstrap --variant=minbase --components=main,non-free-firmware trixie "$ROOT" $MIRROR
   cat > "$ROOT/etc/apt/sources.list" <<L
@@ -18,7 +21,7 @@ deb $MIRROR trixie main non-free-firmware
 deb $MIRROR trixie-updates main non-free-firmware
 deb http://security.debian.org/debian-security trixie-security main non-free-firmware
 L
-  printf 'path-exclude=/usr/share/doc/*\npath-exclude=/usr/share/man/*\npath-exclude=/usr/share/locale/*\n' > "$ROOT/etc/dpkg/dpkg.cfg.d/yurt"
+  echo "$DPKG" > "$ROOT/etc/dpkg/dpkg.cfg.d/yurt"
   mkdir -p "$ROOT/etc/initramfs-tools/conf.d"; echo RESUME=none > "$ROOT/etc/initramfs-tools/conf.d/yurt"
   mount -t proc proc "$ROOT/proc"
   export DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8
@@ -27,7 +30,7 @@ L
   # Console font with Turkish letters: take this one file without installing the package
   chroot "$ROOT" sh -ec 'cd /tmp; apt-get download -qq console-setup-linux; mkdir -p /usr/share/yurt; dpkg-deb --fsys-tarfile console-setup-linux_*.deb | tar -xO ./usr/share/consolefonts/Lat15-Fixed16.psf.gz > /usr/share/yurt/console.psf.gz; rm console-setup-linux_*.deb'
   chroot "$ROOT" apt-get clean; rm -rf "$ROOT"/var/lib/apt/lists/*; umount "$ROOT/proc"
-  cp "$B/packages.txt" "$ROOT/.ready"
+  echo "$READY" > "$ROOT/.ready"
 fi
 
 # our files and settings; nothing that an earlier test run left here

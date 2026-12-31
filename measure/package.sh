@@ -17,6 +17,9 @@ cp -r "$B/overlay/home/yurt" "$D/usr/share/yurt/home"
 echo "$V" > "$D/usr/share/yurt/version"
 printf 'Package: yurt-desktop\nVersion: %s\nArchitecture: amd64\nMaintainer: Yurt OS <noreply@github.com>\nHomepage: https://github.com/Exquve/yurt-os\nDepends: libc6 (>= 2.39), labwc, swaybg, foot, iwd, pipewire, wireplumber, polkitd, grub2-common, btrfs-progs, mpv, mpv-mpris, poppler-utils, libarchive-tools, xdg-desktop-portal-wlr, cryptsetup-initramfs\nDescription: The desktop of Yurt OS and its system tools\n' "$V" > "$D/DEBIAN/control"
 printf 'Package: yurt-live\nVersion: %s\nArchitecture: amd64\nMaintainer: Yurt OS <noreply@github.com>\nHomepage: https://github.com/Exquve/yurt-os\nDepends: yurt-desktop, btrfs-progs, dosfstools, efibootmgr, fdisk, ntfs-3g\nDescription: Installer and measuring tools of the Yurt OS USB drive\n' "$V" > "$L/DEBIAN/control"
+# the licences: ours, the font's and those of the Rust libraries inside the program
+for p in desktop live; do install -Dm644 "$B/../NOTICE" "$T/$p/usr/share/doc/yurt-$p/copyright"; printf '\nOn Debian systems the GPL is in /usr/share/common-licenses/GPL-3.\n' >> "$T/$p/usr/share/doc/yurt-$p/copyright"; done
+{ printf '\n==== Figtree ====\n'; cat "$B/../shell/fonts/OFL.txt"; "$B/licences.py" "$B/../shell/Cargo.toml"; } >> "$D/usr/share/doc/yurt-desktop/copyright"
 printf '/%s\n' $ETC > "$D/DEBIAN/conffiles"
 cat > "$D/DEBIAN/postinst" <<'P'
 #!/bin/sh

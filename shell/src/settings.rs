@@ -22,6 +22,8 @@ pub enum Page {
     Language,
     Time,
     About,
+    /// Inside About: whose work is in here
+    Thanks,
 }
 
 /// Every page: its name on the command line, its title, its icon.
@@ -42,6 +44,15 @@ pub fn shown(page: &str) -> bool {
         _ => true,
     }
 }
+
+/// The work of others in Yurt OS: its name, what it does here and its licence.
+type Work = (&'static str, &'static str, &'static str);
+const DESKTOP: [Work; 3] = [("Smooth", "Parts of motion, search and sums", "GPL-3.0"), ("Figtree", "Font", "OFL-1.1"), ("Rust, Smithay, tiny-skia, ab_glyph, zune, image-rs", "Building blocks", "MIT, Apache-2.0, BSD-3-Clause")];
+const SYSTEM: [Work; 14] = [
+    ("Debian", "Base of the system", "debian.org"), ("Linux", "Kernel", "GPL-2.0"), ("systemd", "Start and services", "LGPL-2.1"), ("GRUB", "Start menu", "GPL-3.0"),
+    ("labwc", "Windows", "GPL-2.0"), ("swaybg", "Wallpaper", "MIT"), ("Mesa", "Graphics", "MIT"), ("PipeWire, WirePlumber", "Sound", "MIT"), ("iwd", "Wi-Fi", "LGPL-2.1"),
+    ("foot", "Terminal", "MIT"), ("mpv", "Video and music", "GPL-2.0"), ("Poppler", "PDF pages", "GPL-2.0"), ("libarchive", "Archives", "BSD-2-Clause"), ("DejaVu, Noto Emoji", "Font", "Bitstream Vera, OFL-1.1"),
+];
 
 #[derive(Clone, PartialEq)]
 pub enum Act {
@@ -256,6 +267,7 @@ impl Settings {
                 self.change = self.change.take().or(modules::state().filter(|s| matches!(s.1, State::Working(_))));
             }
             Page::About => self.about = about(),
+            Page::Thanks => self.modules = modules::all(),
             Page::Storage => {
                 if !self.storage.working() {
                     self.storage.chosen = None;
@@ -490,7 +502,7 @@ impl App for Settings {
         let all: Vec<_> = PAGES.iter().filter(|p| shown(p.0)).map(|p| (p.2, l.t(p.1), p.3)).collect();
         let step = ((ui.h - 96.0) / all.len() as f32).min(50.0);
         for (icon, name, p) in all {
-            let (r, on) = (Rect::new(20.0, y, 236.0, step - 4.0), p == self.page);
+            let (r, on) = (Rect::new(20.0, y, 236.0, step - 4.0), p == self.page || p == Page::About && self.page == Page::Thanks);
             let over = ui.hit(r, Act::Go(p));
             if on || over {
                 ui.round(r, 23.0, Color::TEXT.alpha(if on { 0.13 } else { 0.06 }));
@@ -757,16 +769,6 @@ impl App for Settings {
                     }
                     y = next;
                 }
-                // whose work the modules are
-                let all: Vec<&Module> = self.modules.iter().filter(|m| !m.credits.is_empty()).collect();
-                y += 10.0;
-                ui.text(l.t("Made by others, with thanks"), Weight::Semi, 13.0, x, y, Color::SOFT);
-                for m in all {
-                    y += 20.0;
-                    let t = ui.fit(&format!("{}: {}", l.t(&m.name), m.credits), Weight::Regular, 12.5, right - x);
-                    ui.text(&t, Weight::Regular, 12.5, x, y, Color::SOFT.alpha(0.6));
-                }
-                y += 24.0;
             }
             Page::Updates => {
                 let u = self.updates.clone().unwrap_or_default();
@@ -830,12 +832,46 @@ impl App for Settings {
                     ui.text(&v, Weight::Semi, 16.0, x + 160.0, y + 20.0, Color::TEXT);
                     y += 44.0;
                 }
-                // whose work is in the desktop itself
-                y += 14.0;
-                let t = format!("{}: Smooth (GPL-3.0), Figtree (OFL)", l.t("Made by others, with thanks"));
-                let t = ui.fit(&t, Weight::Regular, 12.5, right - x);
-                ui.text(&t, Weight::Regular, 12.5, x, y, Color::SOFT.alpha(0.6));
-                y += 20.0;
+                y += 10.0;
+                let r = Rect::new(x, y, right - x, 50.0);
+                let over = ui.hit(r, Act::Go(Page::Thanks));
+                ui.round(r, 18.0, if over { Color::TEXT.alpha(0.14) } else { CARD });
+                ui.text(l.t("Open source"), Weight::Semi, 16.0, x + 20.0, y + 25.0, Color::TEXT);
+                ui.icon(icons::FORWARD, 16.0, right - 32.0, y + 17.0, Color::SOFT);
+                y += 60.0;
+            }
+            Page::Thanks => {
+                let r = Rect::new(x, y - 6.0, 36.0, 36.0);
+                let over = ui.hit(r, Act::Go(Page::About));
+                ui.round(r, 18.0, Color::TEXT.alpha(if over { 0.2 } else { 0.09 }));
+                ui.icon(icons::BACK, 18.0, r.x + 8.0, r.y + 9.0, Color::TEXT);
+                ui.text(l.t("Open source"), Weight::Semi, 18.0, x + 48.0, y + 12.0, Color::TEXT);
+                y += 52.0;
+                ui.text(l.t("Yurt OS stands on the work of many people. Thank you!"), Weight::Regular, 14.0, x, y, Color::SOFT);
+                y += 32.0;
+                let mut group = |ui: &mut Ui<Act>, name: &str, all: Vec<(&str, &str, &str)>| {
+                    ui.text(l.t(name), Weight::Semi, 13.5, x, y, Color::SOFT);
+                    for (who, what, licence) in all {
+                        y += 22.0;
+                        let who = ui.fit(who, Weight::Medium, 13.0, 300.0);
+                        ui.text(&who, Weight::Medium, 13.0, x, y, Color::TEXT.alpha(0.85));
+                        let what = ui.fit(l.t(what), Weight::Regular, 13.0, 215.0);
+                        ui.text(&what, Weight::Regular, 13.0, x + 312.0, y, Color::SOFT);
+                        let licence = ui.fit(licence, Weight::Regular, 12.5, right - x - 514.0);
+                        ui.right(&licence, Weight::Regular, 12.5, right, y, Color::SOFT.alpha(0.7));
+                    }
+                    y += 36.0;
+                };
+                group(ui, "Desktop", DESKTOP.to_vec());
+                group(ui, "System", SYSTEM.to_vec());
+                // a module says "NAME (LICENCE), NAME (LICENCE)"
+                let mods = self.modules.iter().flat_map(|m| m.credits.split("), ").filter(|c| !c.is_empty()).map(|c| {
+                    let (who, licence) = c.split_once(" (").unwrap_or((c, ""));
+                    (who, m.name.as_str(), licence.trim_end_matches(')'))
+                }));
+                group(ui, "Modules", mods.collect());
+                ui.text(&l.tn("The full licences are in {n}", "/usr/share/doc"), Weight::Regular, 12.5, x, y, Color::SOFT.alpha(0.7));
+                y += 24.0;
             }
         }
         if self.failed {
@@ -944,6 +980,9 @@ impl App for Settings {
     fn key(&mut self, k: Keysym, text: &str, ctrl: bool, cx: &mut Cx) {
         if self.page == Page::Storage && k == Keysym::Escape && self.storage.chosen.is_some() {
             return self.storage_act(storage_page::Act::Back, cx);
+        }
+        if self.page == Page::Thanks && k == Keysym::Escape {
+            return self.open(Page::About, cx);
         }
         if self.page != Page::Time || ctrl {
             return;
