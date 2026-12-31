@@ -38,6 +38,12 @@ pub trait App: Sized + 'static {
     fn right(&mut self, _: Option<Self::Act>, _: &mut Cx) {}
     /// Where on a thing with `drag` the pointer is, 0 to 1
     fn slide(&mut self, _: Self::Act, _: f32, _: &mut Cx) {}
+    /// The button was let go after `slide`
+    fn dropped(&mut self) {}
+    /// Says whether the wheel did something else than scroll.
+    fn wheel(&mut self, _: f32, _: &mut Cx) -> bool {
+        false
+    }
     /// How often `tick` runs, never when nothing has to be looked up
     fn every(&self) -> Option<Duration> {
         None
@@ -144,6 +150,10 @@ impl<A: Clone + PartialEq> Ui<'_, '_, A> {
     }
     pub fn hit(&mut self, r: Rect, a: A) -> bool {
         self.place(r, Hit::App(a))
+    }
+    /// Something to pull with the pointer: `slide` tells where it is.
+    pub fn drag(&mut self, r: Rect, a: A) {
+        self.place(r, Hit::Drag(a));
     }
     fn place(&mut self, r: Rect, h: Hit<A>) -> bool {
         let seen = self.px(r).cut(self.cv.clip);
@@ -671,9 +681,18 @@ impl<A: App> PointerHandler for Host<A> {
                     self.mouse = Some(at);
                     self.press(button);
                 }
-                PointerEventKind::Release { .. } => self.drag = None,
+                PointerEventKind::Release { .. } => {
+                    self.drag = None;
+                    self.app.dropped();
+                }
                 PointerEventKind::Axis { vertical, .. } => {
                     let d = if vertical.absolute != 0.0 { vertical.absolute as f32 * 3.0 } else { vertical.discrete as f32 * 60.0 };
+                    let (was, mut used) = (self.dirty, false);
+                    self.with(|a, c| used = a.wheel(d, c));
+                    if used {
+                        continue;
+                    }
+                    self.dirty = was;
                     let to = (self.scroll + d).clamp(0.0, self.deepest);
                     self.dirty |= to != self.scroll;
                     self.scroll = to;

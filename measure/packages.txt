@@ -1,15 +1,19 @@
 # base
 systemd-sysv systemd-resolved systemd-timesyncd dbus dbus-user-session libpam-systemd udev fdisk e2fsprogs kmod procps sudo kbd ca-certificates curl
 # kernel, firmware, boot
-linux-image-amd64 initramfs-tools zstd intel-microcode grub-pc-bin grub2-common grub-efi-amd64-signed shim-signed
-firmware-iwlwifi firmware-realtek firmware-atheros firmware-brcm80211 firmware-misc-nonfree wireless-regdb
+linux-image-amd64 initramfs-tools zstd intel-microcode amd64-microcode grub-pc-bin grub2-common grub-efi-amd64-signed shim-signed
+firmware-iwlwifi firmware-realtek firmware-atheros firmware-brcm80211 firmware-misc-nonfree firmware-mediatek firmware-amd-graphics firmware-intel-graphics firmware-intel-sound firmware-sof-signed wireless-regdb
 # installer
 btrfs-progs dosfstools efibootmgr ntfs-3g
 # network
 iwd
 # desktop and graphics
-labwc swaybg foot fonts-dejavu-core libgl1-mesa-dri libegl1 libgles2 i965-va-driver mesa-va-drivers vainfo
+labwc swaybg foot fonts-dejavu-core fonts-noto-color-emoji libgl1-mesa-dri libegl1 libgles2 i965-va-driver mesa-va-drivers vainfo
 # USB drives in Files
 udisks2 polkitd
 # audio
 pipewire pipewire-pulse pipewire-bin wireplumber alsa-ucm-conf
+# video and music, PDF pages, archives
+mpv mpv-mpris poppler-utils libarchive-tools
+# apps ask through it to see the screen
+xdg-desktop-portal-wlr

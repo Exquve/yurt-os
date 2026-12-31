@@ -215,8 +215,22 @@ impl<'a> Canvas<'a> {
 
     /// A photo with round corners.
     pub fn photo(&mut self, p: &Photo, r: Rect, radius: f32) {
+        if p.w < 1 || p.h < 1 {
+            return;
+        }
         let (x0, y0, x1, y1) = self.bounds(r);
+        // the photo was made for exactly this place
+        let same = self.alpha == 1.0 && r.x.fract() == 0.0 && r.y.fract() == 0.0 && (r.w, r.h) == (p.w as f32, p.h as f32);
         for y in y0..y1 {
+            if same && x0 < x1 && y as f32 >= r.y + radius && (y as f32) < r.y + r.h - radius {
+                let from = ((y - r.y as i32) * p.w + x0 - r.x as i32) as usize * 3;
+                let to = ((y * self.row + x0) * 4) as usize;
+                let n = (x1 - x0) as usize;
+                for (d, s) in self.px[to..to + n * 4].as_chunks_mut::<4>().0.iter_mut().zip(p.px[from..from + n * 3].as_chunks::<3>().0) {
+                    *d = [s[2], s[1], s[0], 255];
+                }
+                continue;
+            }
             for x in x0..x1 {
                 let cover = (0.5 - distance(x as f32 + 0.5, y as f32 + 0.5, &r, radius)).clamp(0.0, 1.0);
                 // between the four nearest points
@@ -314,51 +328,104 @@ pub struct Photo {
     pub px: Vec<u8>,
 }
 impl Photo {
-    /// Reads PNG and JPEG. Damaged or giant files give nothing.
+    /// A small copy that fills the size; what does not fit is cut off. Damaged or giant files give nothing.
     pub fn load(path: &std::path::Path, w: i32, h: i32) -> Option<Photo> {
+        if w < 1 || h < 1 {
+            return None;
+        }
+        let full = Full::load(path)?;
+        let (tw, th) = full.size();
+        let k = (tw as f32 / w as f32).min(th as f32 / h as f32);
+        let (pw, ph) = (w as f32 * k / tw as f32, h as f32 * k / th as f32);
+        Some(full.part([(1.0 - pw) / 2.0, (1.0 - ph) / 2.0, pw, ph], w, h))
+    }
+}
+
+/// A picture at its own size, as it came out of the file.
+pub struct Full {
+    pub w: usize,
+    pub h: usize,
+    /// Bytes for one point, the first three are red, green and blue
+    pub step: usize,
+    pub turn: u8,
+    pub px: Vec<u8>,
+}
+impl Full {
+    /// Reads PNG, JPEG, WebP and the first picture of a GIF.
+    pub fn load(path: &std::path::Path) -> Option<Full> {
         const MOST: usize = 50_000_000;
-        if w < 1 || h < 1 || std::fs::metadata(path).ok()?.len() > 60_000_000 {
+        if std::fs::metadata(path).ok()?.len() > 60_000_000 {
             return None;
         }
         let data = std::fs::read(path).ok()?;
-        let (sw, sh, px, step, turn) = if data.starts_with(b"\x89PNG") {
+        let f = if data.starts_with(b"\x89PNG") {
             let dim = |at: usize| Some(u32::from_be_bytes(data.get(at..at + 4)?.try_into().ok()?) as usize);
             if dim(16)?.checked_mul(dim(20)?)? > MOST {
                 return None;
             }
             let m = tiny_skia::Pixmap::decode_png(&data).ok()?;
-            (m.width() as usize, m.height() as usize, m.take(), 4, 1)
+            Full { w: m.width() as usize, h: m.height() as usize, px: m.take(), step: 4, turn: 1 }
         } else if data.starts_with(&[0xff, 0xd8]) {
             use zune_jpeg::{JpegDecoder, zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions}};
             let mut d = JpegDecoder::new_with_options(ZCursor::new(&data[..]), DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGB));
             d.decode_headers().ok()?;
-            let (sw, sh) = d.dimensions()?;
-            if sw * sh > MOST {
+            let (w, h) = d.dimensions()?;
+            if w * h > MOST {
                 return None;
             }
             let turn = d.exif().and_then(|e| orientation(e)).unwrap_or(1);
-            (sw, sh, d.decode().ok()?, 3, turn)
+            Full { w, h, px: d.decode().ok()?, step: 3, turn }
+        } else if data.starts_with(b"RIFF") {
+            let mut d = image_webp::WebPDecoder::new(std::io::Cursor::new(&data[..])).ok()?;
+            let ((w, h), step) = (d.dimensions(), if d.has_alpha() { 4 } else { 3 });
+            if w as usize * h as usize > MOST {
+                return None;
+            }
+            d.set_memory_limit(MOST * 4);
+            let mut px = vec![0; d.output_buffer_size()?];
+            d.read_image(&mut px).ok()?;
+            let turn = d.exif_metadata().ok().flatten().and_then(|e| orientation(&e)).unwrap_or(1);
+            let mut f = Full { w: w as usize, h: h as usize, px, step, turn };
+            f.on_black();
+            f
+        } else if data.starts_with(b"GIF8") {
+            let mut m = Moving::new(&data[..])?;
+            m.next()?;
+            m.full
         } else {
             return None;
         };
-        drop(data);
-        if px.len() < sw * sh * step || sw == 0 || sh == 0 {
-            return None;
+        (f.w > 0 && f.h > 0 && f.px.len() >= f.w * f.h * f.step).then_some(f)
+    }
+
+    /// See-through points become darker, as on a black ground.
+    fn on_black(&mut self) {
+        if self.step == 4 {
+            self.px.as_chunks_mut::<4>().0.iter_mut().for_each(|p| (0..3).for_each(|i| p[i] = (p[i] as u16 * p[3] as u16 / 255) as u8));
         }
-        // phones store the picture as the sensor saw it and note how it was held
-        let (tw, th) = if turn >= 5 { (sh, sw) } else { (sw, sh) };
-        let k = (tw as f32 / w as f32).min(th as f32 / h as f32);
-        let (ox, oy) = ((tw as f32 - w as f32 * k) / 2.0, (th as f32 - h as f32 * k) / 2.0);
+    }
+
+    /// Phones store the picture as the sensor saw it and note how it was held.
+    pub fn size(&self) -> (usize, usize) {
+        if self.turn >= 5 { (self.h, self.w) } else { (self.w, self.h) }
+    }
+
+    /// A part, given as left, top, width and height from 0 to 1, drawn to a new size.
+    pub fn part(&self, r: [f32; 4], w: i32, h: i32) -> Photo {
+        let (sw, sh) = (self.w, self.h);
+        let (tw, th) = self.size();
+        let (ox, oy) = (r[0] * tw as f32, r[1] * th as f32);
+        let (kx, ky) = (r[2] * tw as f32 / w as f32, r[3] * th as f32 / h as f32);
+        // up to 4 by 4 samples are plenty for a small copy
+        let many = (kx.max(ky).ceil() as i32).clamp(1, 4);
         let mut out = Vec::with_capacity((w * h * 3) as usize);
         for y in 0..h {
             for x in 0..w {
                 let (mut sum, mut n) = ([0u32; 3], 0);
-                // up to 4 by 4 samples are plenty for a small copy
-                let many = (k.ceil() as i32).clamp(1, 4);
                 for (i, j) in (0..many * many).map(|q| (q % many, q / many)) {
-                    let tx = ((ox + (x as f32 + (i as f32 + 0.5) / many as f32) * k) as usize).min(tw - 1);
-                    let ty = ((oy + (y as f32 + (j as f32 + 0.5) / many as f32) * k) as usize).min(th - 1);
-                    let (sx, sy) = match turn {
+                    let tx = ((ox + (x as f32 + (i as f32 + 0.5) / many as f32) * kx) as usize).min(tw - 1);
+                    let ty = ((oy + (y as f32 + (j as f32 + 0.5) / many as f32) * ky) as usize).min(th - 1);
+                    let (sx, sy) = match self.turn {
                         2 => (sw - 1 - tx, ty),
                         3 => (sw - 1 - tx, sh - 1 - ty),
                         4 => (tx, sh - 1 - ty),
@@ -368,7 +435,7 @@ impl Photo {
                         8 => (sw - 1 - ty, tx),
                         _ => (tx, ty),
                     };
-                    let p = &px[(sy * sw + sx) * step..][..3];
+                    let p = &self.px[(sy * sw + sx) * self.step..][..3];
                     for (s, v) in sum.iter_mut().zip(p) {
                         *s += *v as u32;
                     }
@@ -377,7 +444,56 @@ impl Photo {
                 out.extend(sum.map(|s| (s / n) as u8));
             }
         }
-        Some(Photo { w, h, px: out })
+        Photo { w, h, px: out }
+    }
+}
+
+/// A GIF, one picture after the other. Only the picture that is shown is in memory.
+pub struct Moving<R: std::io::Read> {
+    from: gif::Decoder<R>,
+    pub full: Full,
+    /// What the last picture leaves behind: its place, and what was there before it
+    after: Option<([usize; 4], Option<Vec<u8>>)>,
+}
+impl<R: std::io::Read> Moving<R> {
+    pub fn new(r: R) -> Option<Self> {
+        let mut o = gif::DecodeOptions::new();
+        o.set_color_output(gif::ColorOutput::RGBA);
+        o.set_memory_limit(gif::MemoryLimit::Bytes(std::num::NonZeroU64::new(100_000_000)?));
+        let from = o.read_info(r).ok()?;
+        let (w, h) = (from.width() as usize, from.height() as usize);
+        if w * h == 0 || w * h > 16_000_000 {
+            return None;
+        }
+        Some(Moving { from, full: Full { w, h, step: 4, turn: 1, px: vec![0; w * h * 4] }, after: None })
+    }
+    /// Draws the next picture and says how long it stays, in milliseconds.
+    #[allow(clippy::should_implement_trait)]
+    pub fn next(&mut self) -> Option<u64> {
+        let (w, h, px) = (self.full.w, self.full.h, &mut self.full.px);
+        if let Some(([x, y, fw, fh], old)) = self.after.take() {
+            match old {
+                Some(old) => *px = old,
+                None => (y..y + fh).for_each(|y| px[(y * w + x) * 4..(y * w + x + fw) * 4].fill(0)),
+            }
+        }
+        let f = self.from.read_next_frame().ok()??;
+        let (x, y) = ((f.left as usize).min(w), (f.top as usize).min(h));
+        let (fw, fh) = ((f.width as usize).min(w - x), (f.height as usize).min(h - y));
+        self.after = match f.dispose {
+            gif::DisposalMethod::Background => Some(([x, y, fw, fh], None)),
+            gif::DisposalMethod::Previous => Some(([x, y, fw, fh], Some(px.clone()))),
+            _ => None,
+        };
+        for r in 0..fh {
+            let from = f.buffer.get(r * f.width as usize * 4..)?.as_chunks::<4>().0;
+            let to = px[((y + r) * w + x) * 4..].as_chunks_mut::<4>().0;
+            for (t, s) in to.iter_mut().zip(from).take(fw).filter(|p| p.1[3] > 0) {
+                *t = *s;
+            }
+        }
+        // browsers read "as fast as possible" as ten in a second
+        Some(if f.delay < 2 { 100 } else { f.delay as u64 * 10 })
     }
 }
 

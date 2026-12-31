@@ -42,11 +42,13 @@ fn program(id: &str) -> Option<PathBuf> {
 /// Every scope of an app. Browsers such as Chrome leave the one we made and move to their own.
 fn scopes(id: &str) -> Vec<PathBuf> {
     let (own, named) = (prefix(id), prefix(id).replacen("app-yurt-", "app-", 1).to_lowercase());
+    // Flathub's apps get a scope from flatpak
+    let sandboxed = format!("app-flatpak-{id}-");
     let program = program(id);
     let mut all = groups(&base(), "app-");
     all.retain(|g| {
         let name = g.file_name().unwrap_or_default().to_string_lossy();
-        name.starts_with(&own)
+        name.starts_with(&own) || name.starts_with(&sandboxed)
             || !name.starts_with("app-yurt-")
                 && (name.to_lowercase().starts_with(&named) || program.as_ref().is_some_and(|p| programs(g).first().is_some_and(|e| apps::in_folder_of(p, e))))
     });
@@ -114,8 +116,7 @@ pub fn start(app: &App, file: Option<String>) {
         cmd.push(format!("--unit={}{n:x}.scope", prefix(&app.id)));
         cmd.push("--".into());
     }
-    cmd.extend(app.exec.iter().cloned());
-    cmd.extend(file);
+    cmd.extend(apps::with_file(app, file));
     apps::start(&cmd);
 }
 

@@ -17,6 +17,7 @@ pub struct App {
 fn data_dirs() -> Vec<PathBuf> {
     let home = std::env::var("HOME").unwrap_or_default();
     let mut v = vec![PathBuf::from(std::env::var("XDG_DATA_HOME").unwrap_or(format!("{home}/.local/share")))];
+    v.push(v[0].join("flatpak/exports/share"));
     v.extend(std::env::var("XDG_DATA_DIRS").unwrap_or("/usr/local/share:/usr/share".into()).split(':').map(PathBuf::from));
     v
 }
@@ -56,13 +57,15 @@ pub fn parse(id: &str, text: &str, lang: &str) -> Option<App> {
         return None;
     }
     let mut exec = split(get("Exec")?);
+    // places for files in the commands of Flathub's apps, see `with_file`
+    exec.retain(|a| !matches!(a.as_str(), "@@" | "@@u"));
     if get("Terminal") == Some("true") {
         exec.splice(0..0, ["foot".to_string(), "-e".to_string()]);
     }
     (!exec.is_empty()).then(|| App {
         id: id.into(),
-        // "Foot" tells nobody what it is
-        name: if matches!(id, "foot" | "org.codeberg.dnkl.foot") { "Terminal" } else { get(&format!("Name[{lang}]")).or(get("Name")).unwrap_or(id) }.into(),
+        // "Foot" and "mpv" tell nobody what they are
+        name: if matches!(id, "foot" | "org.codeberg.dnkl.foot") { "Terminal" } else if id == "mpv" { if lang == "tr" { "Oynatıcı" } else { "Player" } } else { get(&format!("Name[{lang}]")).or(get("Name")).unwrap_or(id) }.into(),
         exec,
         icon: get("Icon").unwrap_or(id).into(),
         terminal: get("Terminal") == Some("true") || get("Categories").is_some_and(|c| c.split(';').any(|c| c == "TerminalEmulator")),
@@ -160,10 +163,11 @@ pub fn with_types(lang: &str) -> Vec<(App, String)> {
             Some((a, types))
         })
         .collect();
-    // "image/png=viewer.desktop;" in the user's list wins
+    // "image/png=viewer.desktop;" in our list comes before that, and one in the user's list before all
     let home = std::env::var("HOME").unwrap_or_default();
-    let own = fs::read_to_string(std::env::var("XDG_CONFIG_HOME").unwrap_or(format!("{home}/.config")) + "/mimeapps.list").unwrap_or_default();
-    for (kind, app) in crate::config::pairs(&own) {
+    let own = std::env::var("XDG_CONFIG_HOME").unwrap_or(format!("{home}/.config")) + "/mimeapps.list";
+    let lists = ["/etc/xdg/mimeapps.list", &own].map(|f| fs::read_to_string(f).unwrap_or_default());
+    for (kind, app) in lists.iter().flat_map(|l| crate::config::pairs(l)) {
         let id = app.split(';').next().unwrap_or_default().trim_end_matches(".desktop");
         if let Some(a) = v.iter().find(|a| a.0.id == id).map(|a| a.0.clone()) {
             v.insert(0, (a, kind.into()));
@@ -230,6 +234,19 @@ pub fn in_folder_of(program: &Path, exe: &Path) -> bool {
     program.parent().is_some_and(|d| !shared(d) && exe.starts_with(d))
 }
 
+/// The command that opens a file or an address. An app from Flathub is only let near what is named this way.
+pub fn with_file(a: &App, file: Option<String>) -> Vec<String> {
+    let mut v = a.exec.clone();
+    match file {
+        Some(f) if a.exec[0].ends_with("/flatpak") => {
+            // in its place before other arguments would be nicer, but these files end with it
+            v.extend([if f.contains("://") { "@@u" } else { "@@" }.into(), f, "@@".into()]);
+        }
+        f => v.extend(f),
+    }
+    v
+}
+
 /// Starts a program that keeps running when the shell is restarted.
 pub fn start(cmd: &[String]) {
     use std::os::unix::process::CommandExt;
@@ -266,6 +283,9 @@ mod tests {
         assert_eq!(parse("files", t, "en").unwrap().name, "Files");
         assert!(parse("x", "[Desktop Entry]\nHidden=true\nExec=a", "en").is_none());
         assert!(parse("x", "", "en").is_none());
+        let f = parse("a.b.c", "[Desktop Entry]\nExec=/usr/bin/flatpak run --file-forwarding a.b.c @@u %U @@", "en").unwrap();
+        assert_eq!(f.exec, ["/usr/bin/flatpak", "run", "--file-forwarding", "a.b.c"]);
+        assert_eq!(with_file(&f, Some("/x".into()))[4..], ["@@", "/x", "@@"]);
         assert_eq!(split("a 100%% \"\""), ["a", "100%", ""]);
     }
     #[test]

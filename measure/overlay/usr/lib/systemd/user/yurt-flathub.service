@@ -1,0 +1,15 @@
+[Unit]
+Description=Update the apps from Flathub
+# only where there are any, and only while updates come by themselves
+ConditionPathExists=/usr/bin/flatpak
+ConditionPathExists=%h/.local/share/flatpak/app
+ConditionPathExists=!/var/lib/yurt/update/off
+ConditionPathExists=!%t/yurt-gaming
+ConditionACPower=true
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/flatpak update --user -y --noninteractive
+ExecStart=/usr/bin/flatpak uninstall --user --unused -y --noninteractive
+Nice=15
+IOSchedulingClass=idle

@@ -5,7 +5,7 @@ use ops::Progress;
 use std::{collections::{HashMap, HashSet, VecDeque}, fs, path::{Path, PathBuf}, sync::{Arc, Condvar, Mutex, atomic::Ordering::Relaxed, mpsc::{Receiver, Sender, channel}}, time::{Duration, SystemTime}};
 
 mod drives;
-mod ops;
+pub mod ops;
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Act {
@@ -37,6 +37,8 @@ pub enum Do {
     Restore,
     Erase,
     Empty,
+    Extract,
+    Compress,
 }
 
 #[derive(Clone)]
@@ -150,18 +152,31 @@ fn mime(end: &str) -> &'static str {
         "jpg" | "jpeg" => "image/jpeg",
         "gif" => "image/gif",
         "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        "tif" | "tiff" => "image/tiff",
+        "heic" | "heif" => "image/heif",
+        "avif" => "image/avif",
         "svg" => "image/svg+xml",
         "pdf" => "application/pdf",
         "html" | "htm" => "text/html",
-        "mp4" | "m4v" => "video/mp4",
+        "mp4" => "video/mp4",
+        "m4v" => "video/x-m4v",
         "mkv" => "video/x-matroska",
         "webm" => "video/webm",
+        "mov" => "video/quicktime",
+        "wmv" => "video/x-ms-wmv",
+        "flv" => "video/x-flv",
+        "ts" | "m2ts" | "mts" => "video/mp2t",
+        "mpg" | "mpeg" => "video/mpeg",
+        "3gp" => "video/3gpp",
         "avi" => "video/x-msvideo",
         "mp3" => "audio/mpeg",
         "ogg" => "audio/ogg",
-        "opus" => "audio/x-opus+ogg",
+        "opus" => "audio/opus",
         "flac" => "audio/flac",
         "wav" => "audio/x-wav",
+        "aac" => "audio/aac",
+        "ogv" => "video/ogg",
         "m4a" => "audio/mp4",
         "zip" => "application/zip",
         "doc" => "application/msword",
@@ -180,6 +195,7 @@ fn mime(end: &str) -> &'static str {
 fn look(i: &Item) -> (&'static str, Color) {
     match mime(&ending(&i.path)).split('/').next() {
         _ if i.dir => (icons::FOLDER, Color::ACCENT),
+        _ if ops::is_archive(&i.name) => (icons::MODULES, Color(196, 164, 118, 1.0)),
         Some("image") => (icons::PICTURE, Color(143, 167, 217, 1.0)),
         Some("audio") => (icons::MUSIC, Color(95, 190, 140, 1.0)),
         Some("video") => (icons::VIDEO, Color(217, 125, 165, 1.0)),
@@ -202,6 +218,15 @@ fn list(dir: &Path, hidden: bool) -> std::io::Result<Vec<Item>> {
         .collect();
     v.sort_by_cached_key(|i| (!i.dir, natural(&apps::fold(&i.name))));
     Ok(v)
+}
+
+fn is_picture(p: &Path) -> bool {
+    matches!(ending(p).as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif")
+}
+
+/// The pictures of a folder, in the order Files shows them.
+pub fn pictures(dir: &Path) -> Vec<PathBuf> {
+    list(dir, false).unwrap_or_default().into_iter().filter(|i| !i.dir && is_picture(&i.path)).map(|i| i.path).collect()
 }
 
 /// "2" comes before "10".
@@ -334,6 +359,9 @@ impl Files {
         if it.dir {
             return self.go(it.path, cx);
         }
+        if ops::is_archive(&it.name) {
+            return self.run(Do::Extract, cx);
+        }
         let kind = mime(&ending(&it.path));
         let all = self.apps.get_or_insert_with(|| apps::with_types(&Config::load().language));
         let opens = |k: &str| all.iter().find(|a| a.1.split(';').any(|m| m == k)).map(|a| a.0.clone());
@@ -349,11 +377,12 @@ impl Files {
         let (tx, Some(wake)) = (self.news.0.clone(), cx.wake.copy()) else { return };
         let p = Arc::new(Progress::default());
         self.work = Some(p.clone());
+        let secret = cx.lang.t("This archive is locked with a password").to_string();
         let (full, busy) = (cx.lang.t("The drive is full").to_string(), cx.lang.t("That did not work: {n}").to_string());
         std::thread::spawn(move || {
             let (made, e) = f(&p);
             let e = e.filter(|e| e.kind() != std::io::ErrorKind::Interrupted);
-            let _ = tx.send(News::Done(e.map(|e| if e.kind() == std::io::ErrorKind::StorageFull { full } else { busy.replace("{n}", &e.to_string()) }), made));
+            let _ = tx.send(News::Done(e.map(|e| if e.kind() == std::io::ErrorKind::StorageFull { full } else if e.to_string() == "password" { secret } else { busy.replace("{n}", &e.to_string()) }), made));
             wake.now();
         });
     }
@@ -415,6 +444,20 @@ impl Files {
                 Err(e) => self.message = Some(e.to_string()),
             },
             Do::Trash if free && !mine.is_empty() && !self.trash => self.work(cx, move |_| Self::each(mine, |f| ops::trash(f).map(|_| None))),
+            Do::Extract if free && !self.trash => {
+                let to = self.at.clone();
+                let all: Vec<PathBuf> = mine.into_iter().filter(|p| ops::is_archive(&p.to_string_lossy())).collect();
+                if !all.is_empty() {
+                    self.work(cx, move |p| Self::each(all, |f| ops::extract(f, &to, p).map(Some)));
+                }
+            }
+            Do::Compress if free && !self.trash && !mine.is_empty() => {
+                let (to, name) = (self.at.clone(), cx.lang.t("Archive").to_string());
+                self.work(cx, move |p| match ops::compress(&mine, &to, &name, p) {
+                    Ok(f) => (vec![f], None),
+                    Err(e) => (vec![], Some(e)),
+                });
+            }
             Do::Restore if free && self.trash => self.work(cx, move |_| Self::each(mine, |f| ops::restore(f).map(|_| None))),
             Do::Erase | Do::Empty if free && self.trash => {
                 if !self.sure {
@@ -515,7 +558,7 @@ impl Files {
             ui.round(Rect::new(x - 6.0, y - 6.0, TILE.0 + 12.0, 204.0), 24.0, if on { Color::ACCENT.alpha(0.28) } else { Color::TEXT.alpha(0.06) });
         }
         ui.cv.alpha = if cut { 0.45 } else { 1.0 };
-        let picture = matches!(ending(&it.path).as_str(), "png" | "jpg" | "jpeg") && !it.dir;
+        let picture = is_picture(&it.path) && !it.dir;
         if picture
             && !self.photos.contains_key(&it.path)
             && let Some(w) = &self.want
@@ -571,6 +614,8 @@ impl Files {
                 Do::Paste => (l.t("Paste"), "Ctrl+V"),
                 Do::Rename => (l.t("Rename"), "F2"),
                 Do::Trash => (l.t("Move to trash"), "Del"),
+                Do::Extract => (l.t("Extract here"), ""),
+                Do::Compress => (l.t("Compress"), ""),
                 Do::NewFolder => (l.t("New folder"), ""),
                 Do::Hidden if self.hidden => (l.t("Leave out hidden files"), "Ctrl+H"),
                 Do::Hidden => (l.t("Show hidden files"), "Ctrl+H"),
@@ -822,12 +867,16 @@ impl App for Files {
             (true, true) => vec![Do::Restore, Do::Erase],
             (true, false) if !self.items.is_empty() => vec![Do::Empty],
             (true, false) => return,
-            (false, true) => vec![Do::Open, Do::Cut, Do::Copy, Do::Rename, Do::Trash],
+            (false, true) => vec![Do::Open, Do::Extract, Do::Cut, Do::Copy, Do::Rename, Do::Compress, Do::Trash],
             (false, false) => vec![Do::NewFolder, Do::Paste, Do::Hidden],
         };
+        let archives = !self.chosen.is_empty() && self.chosen.iter().all(|p| ops::is_archive(&p.to_string_lossy()));
         v.retain(|d| match d {
             Do::Paste => self.clip.is_some(),
-            Do::Rename | Do::Open => self.chosen.len() == 1,
+            Do::Extract => archives,
+            Do::Open => self.chosen.len() == 1 && !archives,
+            Do::Compress => !archives,
+            Do::Rename => self.chosen.len() == 1,
             _ => true,
         });
         self.menu = Some((cx.mouse, v));

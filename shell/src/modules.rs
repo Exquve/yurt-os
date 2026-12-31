@@ -18,6 +18,8 @@ pub struct Module {
     /// Download and disk, in MB
     pub disk: u32,
     pub here: bool,
+    /// Apps only: its name on Flathub, when it comes from there
+    pub flathub: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -41,6 +43,7 @@ fn parse(id: &str, text: &str, here: bool) -> Option<Module> {
         group: p.get("group").unwrap_or(&"").to_string(),
         disk: p.get("disk").and_then(|d| d.parse().ok()).unwrap_or(0),
         here,
+        flathub: p.get("flathub").map(|s| s.to_string()),
     })
 }
 
@@ -68,6 +71,9 @@ pub fn apps() -> Vec<Module> {
     let mut all: Vec<Module> = fs::read_dir(APPS).into_iter().flatten().flatten().filter_map(|e| {
         let id = e.file_name().to_str()?.strip_suffix(".conf")?.to_string();
         let text = fs::read_to_string(e.path()).ok()?;
+        if let Some(f) = pairs(&text).find(|p| p.0 == "flathub") {
+            return parse(&id, &text, crate::flathub::here(f.1));
+        }
         let first = pairs(&text).find(|p| p.0 == "packages")?.1.split(' ').next()?;
         let there = here(&id) || Path::new("/var/lib/dpkg/info").join(format!("{first}.list")).exists();
         parse(&id, &text, there)

@@ -49,6 +49,8 @@ pub const CLOCK: &str = "M3 12a9 9 0 1 0 18 0a9 9 0 1 0-18 0zM12 7v5l3.500 2";
 pub const INFO: &str = "M3 12a9 9 0 1 0 18 0a9 9 0 1 0-18 0zM12 11v5M12 7.500v.3";
 pub const GLOBE: &str = "M3 12a9 9 0 1 0 18 0a9 9 0 1 0-18 0zM3 12h18M12 3c3 3 3.500 6 3.500 9s-.5 6-3.500 9c-3-3-3.500-6-3.500-9s.5-6 3.500-9";
 
+pub const PRINTER: &str = "M7 8V3h10v5M7 17h-2a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2M7 14h10v7h-10z";
+
 /// Icon and colour of our own apps.
 pub fn own(id: &str) -> Option<(&'static str, crate::draw::Color)> {
     use crate::draw::Color;
@@ -57,6 +59,9 @@ pub fn own(id: &str) -> Option<(&'static str, crate::draw::Color)> {
         "yurt-store" => (PLUS, Color(74, 130, 118, 1.0)),
         "yurt-install" => (DOWNLOAD, Color(190, 112, 60, 1.0)),
         "yurt-settings" => (SLIDERS, Color(111, 130, 133, 1.0)),
+        "yurt-share" => (SCREEN, Color(190, 112, 60, 1.0)),
+        "mpv" => (VIDEO, Color(183, 92, 128, 1.0)),
+        "yurt-view" => (PICTURE, Color(143, 119, 183, 1.0)),
         "yurt-measure" => (CLOCK, Color(96, 116, 150, 1.0)),
         "yurt-tasks" => (ACTIVITY, Color(219, 106, 91, 1.0)),
         "foot" | "org.codeberg.dnkl.foot" => (TERMINAL, Color(52, 73, 79, 1.0)),

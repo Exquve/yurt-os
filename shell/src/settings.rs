@@ -1,6 +1,6 @@
 //! Settings. Every change is saved at once and the desktop follows.
 use crate::{
-    bluetooth::{Bluetooth, Code, Do}, config::{self, Config, Style, WALLPAPER}, control, controllers::{self, Controller, Test}, draw::{Color, Photo, Rect, Weight}, icons, lang::{LANG_DIR, Lang}, modules::{self, Module, State},
+    bluetooth::{Bluetooth, Code, Do}, config::{self, Config, Style, WALLPAPER}, control, controllers::{self, Controller, Test}, draw::{Color, Photo, Rect, Weight}, icons, lang::{LANG_DIR, Lang}, modules::{self, Module, State}, printers::{self, Printer},
     system, updates::{self, Updates}, window::{App, CARD, Cx, DARK, Keysym, Ui, Wake, reload},
 };
 use std::{fs, path::PathBuf, process::{Command, Stdio}, sync::mpsc::{Receiver, channel}, time::{Duration, Instant}};
@@ -13,6 +13,7 @@ pub enum Page {
     Internet,
     Bluetooth,
     Controllers,
+    Printers,
     Notes,
     Apps,
     Modules,
@@ -42,6 +43,9 @@ pub enum Act {
     Restart,
     Blue(Do),
     Pad(String),
+    Printer(String),
+    TestPage,
+    StopPrinting,
 }
 
 struct Output {
@@ -56,11 +60,14 @@ enum News {
     Sound(Option<(u32, bool)>, Vec<Output>),
     Zone(bool),
     Module(String, State),
+    Printers(Vec<Printer>),
 }
 
 pub struct Settings {
     blue: Option<Bluetooth>,
     pads: Vec<Controller>,
+    /// Nothing while they are looked for
+    printers: Option<Vec<Printer>>,
     test: Option<Test>,
     ticks: u32,
     page: Page,
@@ -168,7 +175,7 @@ fn about() -> Vec<(&'static str, String)> {
 impl Settings {
     pub fn new(_: &Wake, _: &Lang) -> Self {
         Settings {
-            blue: None, pads: vec![], test: None, ticks: 0,
+            blue: None, pads: vec![], printers: None, test: None, ticks: 0,
             page: Page::Look, config: Config::load(), pictures: vec![], asked: false, volume: None, outputs: vec![], light: None, languages: languages(), keyboard: config::keyboard(),
             zones: vec![], zone: String::new(), input: String::new(), failed: false, next_set: Instant::now(), pending: None, about: vec![], apps: vec![], modules: vec![], change: None, updates: updates::here().then(updates::read), asked_update: None, news: channel(),
         }
@@ -197,6 +204,10 @@ impl Settings {
         match p {
             Page::Bluetooth => self.blue = Bluetooth::open(cx.wake),
             Page::Controllers => self.pads = controllers::all(),
+            Page::Printers => {
+                self.printers = None;
+                self.beside(cx, || News::Printers(printers::all()));
+            }
             Page::Look => {}
             Page::Screen => self.light = system::light("/sys").map(|l| (l.1 as f32 * 100.0 / l.2 as f32).round() as u32),
             Page::Sound => self.sound(cx),
@@ -347,6 +358,7 @@ impl App for Settings {
                     self.change = Some((id, s));
                     self.modules = modules::all();
                 }
+                News::Printers(p) => self.printers = Some(p),
                 News::Updates => (self.asked_update, self.updates) = (None, Some(updates::read())),
                 News::Zone(ok) => {
                     self.failed = !ok;
@@ -366,11 +378,12 @@ impl App for Settings {
             Page::Updates => self.updates.is_none(),
             Page::Bluetooth => !modules::here("bluetooth"),
             Page::Controllers => !modules::here("controllers"),
+            Page::Printers => !modules::here("printer"),
             _ => false,
         };
         let all: Vec<_> = [
             (icons::PICTURE, l.t("Appearance"), Page::Look), (icons::SCREEN, l.t("Screen"), Page::Screen), (icons::VOLUME, l.t("Sound"), Page::Sound),
-            (icons::GLOBE, l.t("Internet"), Page::Internet), (icons::BLUETOOTH, l.t("Bluetooth"), Page::Bluetooth), (icons::PAD, l.t("Controllers"), Page::Controllers), (icons::BELL, l.t("Notifications"), Page::Notes), (icons::GRID, l.t("Apps"), Page::Apps), (icons::MODULES, l.t("Modules"), Page::Modules), (icons::DOCUMENT, l.t("Language"), Page::Language),
+            (icons::GLOBE, l.t("Internet"), Page::Internet), (icons::BLUETOOTH, l.t("Bluetooth"), Page::Bluetooth), (icons::PAD, l.t("Controllers"), Page::Controllers), (icons::PRINTER, l.t("Printers"), Page::Printers), (icons::BELL, l.t("Notifications"), Page::Notes), (icons::GRID, l.t("Apps"), Page::Apps), (icons::MODULES, l.t("Modules"), Page::Modules), (icons::DOCUMENT, l.t("Language"), Page::Language),
             (icons::RESTART, l.t("Updates"), Page::Updates), (icons::CLOCK, l.t("Time"), Page::Time), (icons::INFO, l.t("About"), Page::About),
         ].into_iter().filter(|p| !hidden(p.2)).collect();
         let step = ((ui.h - 96.0) / all.len() as f32).min(50.0);
@@ -562,6 +575,29 @@ impl App for Settings {
                     }
                 }
             }
+            Page::Printers => match self.printers.as_deref() {
+                None => {
+                    ui.text(l.t("Looking for printers…"), Weight::Semi, 18.0, x, y + 13.0, Color::TEXT);
+                }
+                Some([]) => {
+                    ui.text(l.t("No printer was found"), Weight::Semi, 18.0, x, y + 13.0, Color::TEXT);
+                    ui.text(l.t("Turn it on and plug it in, or bring it into the same network. It appears by itself"), Weight::Regular, 14.0, x, y + 36.0, Color::SOFT);
+                    ui.button(l.t("Look again"), Rect::new(x, y + 62.0, 170.0, 38.0), Act::Go(Page::Printers));
+                    y += 110.0;
+                }
+                Some(all) => {
+                    for p in all {
+                        let (mid, next) = line(ui, y, &p.name.replace('_', " "), l.t(if p.first { "Used for printing" } else { "Ready" }), 200.0);
+                        if !p.first {
+                            ui.button(l.t("Use this one"), Rect::new(right - 170.0, mid - 19.0, 170.0, 38.0), Act::Printer(p.name.clone()));
+                        }
+                        y = next;
+                    }
+                    ui.button(l.t("Print a test page"), Rect::new(x, y, 190.0, 38.0), Act::TestPage);
+                    ui.button(l.t("Stop all printing"), Rect::new(x + 202.0, y, 190.0, 38.0), Act::StopPrinting);
+                    y += 60.0;
+                }
+            },
             Page::Notes => {
                 let (mid, next) = line(ui, y, l.t("Notifications"), l.t("Silent ones wait in the day panel"), 260.0);
                 ui.choice(&[(l.t("On"), Act::Set("notifications", "on")), (l.t("Silent"), Act::Set("notifications", "silent"))], c.quiet as usize, right, mid);
@@ -710,6 +746,12 @@ impl App for Settings {
                 }
             }
             Act::Pad(js) => self.test = Some(Test::new(&js)),
+            Act::Printer(n) => {
+                self.printers.iter_mut().flatten().for_each(|p| p.first = p.name == n);
+                std::thread::spawn(move || printers::choose(&n));
+            }
+            Act::TestPage => drop(std::thread::spawn(|| printers::print("/usr/share/cups/data/default-testpage.pdf"))),
+            Act::StopPrinting => drop(std::thread::spawn(printers::stop)),
             Act::Networks => control::tell("open wifi"),
             Act::Sleeps(id) => {
                 let mut v = self.config.awake.clone();

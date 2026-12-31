@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Viewer
+Name[tr]=Görüntüleyici
+Comment=Pictures and PDF files
+Exec=yurt-shell view %f
+Icon=yurt-view
+Terminal=false
+NoDisplay=true
+Categories=Graphics;Viewer;
+MimeType=image/png;image/jpeg;image/webp;image/gif;application/pdf;

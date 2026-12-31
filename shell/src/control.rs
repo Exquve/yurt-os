@@ -98,6 +98,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
             let to = to.first().map(std::path::PathBuf::from);
             crate::window::run(|w, l| crate::files::Files::new(w, l, to))
         }
+        ["share"] => crate::share::ask(),
+        ["view", ..] => crate::view::show(args.get(1)),
         ["wallpaper"] => crate::wallpaper::show(),
         ["start", id] => {
             crate::sleep::start(&crate::apps::find(id, "en").ok_or(format!("no app named {id}"))?, None);
@@ -117,8 +119,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
         ["lock"] => crate::lock::run(),
         ["lock-screen"] => crate::lock::screen(),
         ["power", "off"] => power("poweroff"),
+        // the screen is locked before the computer sleeps, see yurt-lock
+        ["power", "sleep"] => power("suspend"),
         ["power", "restart"] => power("reboot"),
-        _ => Err("Usage: yurt-shell [volume up|down|mute|read|set N] [light up|down|set N] [open menu|control|day] [power off|restart] [lock] [tasks|settings|install|store|files [folder]] [wallpaper] [screenshot [area]] [start APP] [awake]".into()),
+        _ => Err("Usage: yurt-shell [volume up|down|mute|read|set N] [light up|down|set N] [open menu|control|day] [power off|restart|sleep] [lock] [tasks|settings|install|store|files [folder]|view FILE] [wallpaper] [screenshot [area]] [start APP] [awake]".into()),
     }
 }
 

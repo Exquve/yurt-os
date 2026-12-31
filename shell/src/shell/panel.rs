@@ -17,6 +17,7 @@ pub enum Act {
     Start(usize),
     PowerMenu,
     Lock,
+    Sleep,
     Settings,
     Restart,
     Off,
@@ -317,7 +318,7 @@ impl Shell {
         self.ink.icon(cv, icons::POWER, 20.0 * s, r.x + 10.0 * s, r.y + 10.0 * s, if open { Color::ACCENT } else { Color::TEXT });
         if open {
             let mut pen = r.x - 10.0 * s;
-            for (i, a) in [(icons::RESTART, Act::Restart), (icons::LOCK, Act::Lock)] {
+            for (i, a) in [(icons::RESTART, Act::Restart), (icons::MOON, Act::Sleep), (icons::LOCK, Act::Lock)] {
                 let r = Rect::new(pen - 40.0 * s, fy, 40.0 * s, 40.0 * s);
                 let over = self.hit(r, cv.clip, a);
                 cv.round(r, 20.0 * s, Color::PALE.alpha(if over { 1.1 } else { 0.66 }));
@@ -360,25 +361,31 @@ impl Shell {
     /// The right part of the bar while the control panel is open.
     pub(super) fn foot(&mut self, cv: &mut Canvas, s: f32, x: f32, y: f32) {
         let mid = y + BAR * s / 2.0;
-        let (t, c) = match self.confirm_text() {
+        let asks = self.confirm_text();
+        let sure = asks.is_some();
+        let (t, c) = match asks {
             Some(t) => (t, Color::ACCENT),
             None => (self.lang.settings.clone(), Color::TEXT),
         };
-        let b = Rect::new(x + 8.0 * s, mid - 20.0 * s, 206.0 * s, 40.0 * s);
+        let b = Rect::new(x + 8.0 * s, mid - 20.0 * s, if sure { 206.0 } else { 170.0 } * s, 40.0 * s);
         if self.mouse.is_some_and(|(x, y)| b.has(x, y)) {
             cv.round(b, 20.0 * s, Color::PALE.alpha(0.4));
         }
         self.hits.push((b, Hit::Act(3)));
         self.ink.icon(cv, icons::SLIDERS, 20.0 * s, x + 22.0 * s, mid - 10.0 * s, Color::SOFT);
-        let t = self.ink.fit(&t, Weight::Semi, 16.0 * s, 164.0 * s);
+        let t = self.ink.fit(&t, Weight::Semi, 16.0 * s, if sure { 164.0 } else { 122.0 } * s);
         self.ink.text(cv, &t, Weight::Semi, 16.0 * s, x + 52.0 * s, mid, c);
-        for (i, icon, act) in [(2.0, icons::LOCK, Act::Lock), (1.0, icons::RESTART, Act::Restart), (0.0, icons::POWER, Act::Off)] {
+        for (i, icon, act) in [(3.0, icons::LOCK, Act::Lock), (2.0, icons::MOON, Act::Sleep), (1.0, icons::RESTART, Act::Restart), (0.0, icons::POWER, Act::Off)] {
+            // the question needs the room
+            if sure && i > 1.0 {
+                continue;
+            }
             let b = Rect::new(x + (CONTROL_W - 20.0 - 40.0 - i * 44.0) * s, mid - 20.0 * s, 40.0 * s, 40.0 * s);
             if self.mouse.is_some_and(|(x, y)| b.has(x, y)) {
                 cv.round(b, 20.0 * s, Color::PALE.alpha(0.6));
             }
             self.ink.icon(cv, icon, 22.0 * s, b.x + 9.0 * s, b.y + 9.0 * s, Color::TEXT);
-            self.hits.push((b, Hit::Act(match act { Act::Lock => 0, Act::Restart => 1, _ => 2 })));
+            self.hits.push((b, Hit::Act(match act { Act::Lock => 0, Act::Restart => 1, Act::Sleep => 4, _ => 2 })));
         }
     }
 
@@ -788,6 +795,10 @@ impl Shell {
             Act::Off | Act::Restart => {}
             Act::Lock => {
                 self.own(&["lock"]);
+                self.close_panel();
+            }
+            Act::Sleep => {
+                self.own(&["power", "sleep"]);
                 self.close_panel();
             }
             Act::Settings => {

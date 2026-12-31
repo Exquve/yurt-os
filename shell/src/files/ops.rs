@@ -117,7 +117,7 @@ fn remove(p: &Path) -> io::Result<()> {
 }
 
 /// A folder of our own next to the target, so a half copy never looks finished.
-fn copy_in(from: &Path, dir: &Path, name: &OsStr, p: &Progress) -> io::Result<PathBuf> {
+fn workshop(dir: &Path) -> io::Result<PathBuf> {
     let (mut part, mut n) = (dir.join(format!(".yurt-copy-{}", std::process::id())), 0);
     while let Err(e) = fs::create_dir(&part) {
         n += 1;
@@ -126,9 +126,110 @@ fn copy_in(from: &Path, dir: &Path, name: &OsStr, p: &Progress) -> io::Result<Pa
         }
         part = dir.join(format!(".yurt-copy-{}-{n}", std::process::id()));
     }
+    Ok(part)
+}
+
+fn copy_in(from: &Path, dir: &Path, name: &OsStr, p: &Progress) -> io::Result<PathBuf> {
+    let part = workshop(dir)?;
     let half = part.join(name);
     let r = copy_to(from, &half, p).and_then(|_| into_free(&half, dir, name));
     let _ = if r.is_ok() { fs::remove_dir(&part) } else { fs::remove_dir_all(&part) };
+    r
+}
+
+const ARCHIVES: [&str; 15] = [".zip", ".7z", ".rar", ".tar", ".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.bz2", ".tbz2", ".tar.zst", ".tzst", ".tar.lzma", ".cab", ".cpio"];
+
+/// The name without what makes it an archive.
+fn stem(name: &str) -> Option<&str> {
+    let low = name.to_ascii_lowercase();
+    ARCHIVES.iter().filter(|e| low.ends_with(*e) && low.len() > e.len()).map(|e| &name[..name.len() - e.len()]).min_by_key(|s| s.len())
+}
+pub fn is_archive(name: &str) -> bool {
+    stem(name).is_some()
+}
+
+/// `bsdtar` reads and writes all these kinds. It never leaves its folder.
+fn bsdtar(args: &[&OsStr], names: Option<Vec<u8>>, p: &Progress) -> io::Result<()> {
+    use std::process::{Command, Stdio};
+    let mut c = Command::new("bsdtar").args(args).env("LC_ALL", "C.UTF-8").stdin(if names.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::null()).stderr(Stdio::piped()).spawn()?;
+    let mut said = c.stderr.take();
+    let words = std::thread::spawn(move || {
+        let (mut t, mut b) = (vec![], [0; 4096]);
+        // a damaged archive can complain about every file: the start is enough
+        while let Some(n) = said.as_mut().and_then(|s| s.read(&mut b).ok()).filter(|n| *n > 0) {
+            if t.len() < 4096 {
+                t.extend(&b[..n]);
+            }
+        }
+        String::from_utf8_lossy(&t).into_owned()
+    });
+    if let (Some(n), Some(mut to)) = (names, c.stdin.take()) {
+        let _ = to.write_all(&n);
+    }
+    let done = loop {
+        if p.stop.load(Relaxed) {
+            let _ = c.kill();
+            let _ = c.wait();
+            return Err(stopped());
+        }
+        if let Some(s) = c.try_wait()? {
+            break s;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    let t = words.join().unwrap_or_default();
+    if done.success() {
+        return Ok(());
+    }
+    let low = t.to_lowercase();
+    Err(if low.contains("no space left") {
+        io::ErrorKind::StorageFull.into()
+    } else if low.contains("passphrase") || low.contains("encrypt") {
+        io::Error::new(io::ErrorKind::PermissionDenied, "password")
+    } else {
+        io::Error::other(t.lines().next().unwrap_or("bsdtar").trim_start_matches("bsdtar: ").to_string())
+    })
+}
+
+/// Everything in the archive goes to one place: the file or folder it holds, or a new folder named like it.
+pub fn extract(from: &Path, dir: &Path, p: &Progress) -> io::Result<PathBuf> {
+    let from = fs::canonicalize(from)?;
+    let name = from.file_name().ok_or(io::ErrorKind::InvalidInput)?.to_string_lossy().into_owned();
+    let name = stem(&name).unwrap_or(&name).to_string();
+    let part = workshop(dir)?;
+    let inner = part.join("all");
+    let r = (|| {
+        fs::create_dir(&inner)?;
+        bsdtar(&["-x".as_ref(), "--no-same-owner".as_ref(), "--no-same-permissions".as_ref(), "-f".as_ref(), from.as_os_str(), "-C".as_ref(), inner.as_os_str()], None, p)?;
+        let mut v = fs::read_dir(&inner)?.flatten();
+        match (v.next(), v.next()) {
+            (Some(one), None) => into_free(&one.path(), dir, &one.file_name()),
+            _ => into_free(&inner, dir, name.as_ref()),
+        }
+    })();
+    let _ = fs::remove_dir_all(&part);
+    r
+}
+
+/// Packs things of one folder into a ZIP beside them.
+pub fn compress(all: &[PathBuf], dir: &Path, many: &str, p: &Progress) -> io::Result<PathBuf> {
+    let mut name = match all {
+        [one] => one.file_stem().filter(|_| !one.is_dir()).or(one.file_name()).ok_or(io::ErrorKind::InvalidInput)?.to_os_string(),
+        _ => many.into(),
+    };
+    name.push(".zip");
+    let mut names = vec![];
+    for f in all {
+        names.extend(f.file_name().ok_or(io::ErrorKind::InvalidInput)?.as_bytes());
+        names.push(0);
+    }
+    let part = workshop(dir)?;
+    let half = part.join("new.zip");
+    let r = bsdtar(&["-c".as_ref(), "--format".as_ref(), "zip".as_ref(), "-f".as_ref(), half.as_os_str(), "-C".as_ref(), dir.as_os_str(), "--null".as_ref(), "-T".as_ref(), "-".as_ref()], Some(names), p).and_then(|_| {
+        fs::File::open(&half)?.sync_all()?;
+        into_free(&half, dir, &name)
+    });
+    let _ = fs::remove_dir_all(&part);
     r
 }
 
@@ -341,6 +442,48 @@ mod tests {
     fn names_get_numbers() {
         let n = |a: &str, i| numbered(a.as_ref(), i).into_string().unwrap();
         assert_eq!([n("a.jpg", 1), n("a.jpg", 2), n(".conf", 3), n("folder", 2), n("a.b c d e f g h", 2)], ["a.jpg", "a (2).jpg", ".conf (3)", "folder (2)", "a.b c d e f g h (2)"]);
+    }
+    #[test]
+    fn archives() {
+        assert_eq!((stem("Photos.ZIP"), stem("a.b.tar.gz"), stem(".zip"), stem("a.txt")), (Some("Photos"), Some("a.b"), None, None));
+        let (d, p) = (dir("zip"), Progress::default());
+        let at = |n: &str| d.0.join(n);
+        for (f, t) in [("@çalış ma.txt", "one"), ("-rf", "two"), ("in/x", "three")] {
+            fs::create_dir_all(at(f).parent().unwrap()).unwrap();
+            fs::write(at(f), t).unwrap();
+        }
+        let z = compress(&[at("@çalış ma.txt"), at("-rf"), at("in")], &d.0, "Archive", &p).unwrap();
+        assert_eq!(z, at("Archive.zip"));
+        let e = extract(&z, &d.0, &p).unwrap();
+        assert_eq!((e.clone(), text(e.join("@çalış ma.txt")), text(e.join("-rf")), text(e.join("in/x"))), (at("Archive"), "one".into(), "two".into(), "three".into()));
+        assert_eq!(extract(&z, &d.0, &p).unwrap(), at("Archive (2)"));
+        // one folder inside comes out as itself, and never over the old one
+        let z = compress(&[at("in")], &d.0, "", &p).unwrap();
+        assert_eq!((z.clone(), extract(&z, &d.0, &p).unwrap()), (at("in.zip"), at("in (2)")));
+        fs::write(at("bad.zip"), "no archive").unwrap();
+        assert!(extract(&at("bad.zip"), &d.0, &p).is_err() && !at("bad").exists());
+        // names that point outside stay inside or are refused
+        fs::create_dir(at("deep")).unwrap();
+        fs::write(at("evil.tar"), tar("../../outside", b"x")).unwrap();
+        let _ = extract(&at("evil.tar"), &at("deep"), &p);
+        assert!(!at("outside").exists() && !d.0.parent().unwrap().join("outside").exists());
+        assert!(!fs::read_dir(&d.0).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with(".yurt")));
+    }
+    fn tar(name: &str, what: &[u8]) -> Vec<u8> {
+        let mut h = [0u8; 512];
+        h[..name.len()].copy_from_slice(name.as_bytes());
+        h[100..107].copy_from_slice(b"0000644");
+        h[124..135].copy_from_slice(format!("{:011o}", what.len()).as_bytes());
+        h[136..147].copy_from_slice(b"00000000000");
+        h[148..156].fill(b' ');
+        h[156] = b'0';
+        h[257..262].copy_from_slice(b"ustar");
+        let sum: u32 = h.iter().map(|b| *b as u32).sum();
+        h[148..155].copy_from_slice(format!("{sum:06o}\0").as_bytes());
+        let mut v = h.to_vec();
+        v.extend(what);
+        v.resize(512 * 4, 0);
+        v
     }
     #[test]
     fn nothing_is_replaced() {

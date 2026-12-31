@@ -1,0 +1,10 @@
+[Unit]
+Description=Update the apps from Flathub once a day
+
+[Timer]
+OnStartupSec=20min
+OnUnitActiveSec=1d
+RandomizedDelaySec=30min
+
+[Install]
+WantedBy=timers.target

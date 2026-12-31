@@ -1079,7 +1079,7 @@ impl Shell {
             }
             Some(Hit::Menu) => self.toggle_panel(Kind::Menu),
             Some(Hit::Right | Hit::Sound) => self.toggle_panel(Kind::Control),
-            Some(Hit::Act(n)) => self.act([Act::Lock, Act::Restart, Act::Off, Act::Settings][n.min(3) as usize].clone()),
+            Some(Hit::Act(n)) => self.act([Act::Lock, Act::Restart, Act::Off, Act::Settings, Act::Sleep][n.min(4) as usize].clone()),
             Some(h @ (Hit::PlayPause | Hit::Next)) => {
                 if let Some(b) = &mut self.bus {
                     b.control(if h == Hit::Next { "Next" } else { "PlayPause" });
